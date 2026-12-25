@@ -3,7 +3,7 @@
 - Project: NX Gallery
 - Project id: `nxgallery`
 - Operator: LPFchan
-- Last updated: 2026-07-28
+- Last updated: 2026-12-26
 - Related decisions: DEC-20260717-001
 
 ## Thesis
@@ -13,10 +13,11 @@ Provide a stock-Album-inspired Nintendo Switch homebrew gallery that lets the op
 ## Core capabilities
 
 - Read captures from `sdmc:/Nintendo/Album` without modifying them.
-- Render a controller-first, touch-capable Plutonium grid, viewer, chat picker, sending state, and result state.
+- Render a controller-first, touch-capable Plutonium grid, viewer, chat picker, and upload list.
 - Discover Bot API chats from pending updates, merge configured chats, and persist credential-free chat metadata.
 - Play MP4 captures in-app with AAC audio, pause/resume, progress, and left-stick seeking while D-pad navigation continues to change captures.
 - Upload only after the operator selects both media and destination; multi-select uploads preserve order and use sequential Bot API requests containing no more than ten captures each.
+- Queue confirmed shares and send them one at a time in the background while browsing, playback, and further sharing stay available. A failed share stays in the queue for an explicit retry that skips batches already delivered, and later shares continue.
 - Losslessly merge two or more compatible selected videos into one MP4 when their combined size fits a conservative 48 MiB Telegram upload budget; retain separate delivery as the default.
 - Check stable GitHub releases silently and expose an operator-triggered in-app update only when a newer version is available.
 

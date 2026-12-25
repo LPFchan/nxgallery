@@ -81,13 +81,13 @@ BotResult send_telegram_batches_impl(
             if (completed_batches == 0) return result;
             return {false, cancelled
                 ? "Some captures were sent before transfer was cancelled"
-                : "Some captures were sent; remaining transfer failed"};
+                : "Some captures were sent; remaining transfer failed", begin};
         }
 
         completed_bytes += batch_bytes;
         ++completed_batches;
         if (!report(completed_bytes)) {
-            return {false, "Some captures were sent before transfer was cancelled"};
+            return {false, "Some captures were sent before transfer was cancelled", end};
         }
         begin = end;
     }

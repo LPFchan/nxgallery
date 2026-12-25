@@ -113,7 +113,7 @@ constexpr std::size_t kPickerVisibleRows = 6;
 constexpr std::int32_t kPickerButtonY = 548;
 constexpr std::int32_t kPickerButtonHeight = 72;
 
-// Sending and result dialogs share one footprint.
+// Update progress and result dialogs share one footprint.
 constexpr std::int32_t kDialogX = 280;
 constexpr std::int32_t kDialogY = 220;
 constexpr std::int32_t kDialogWidth = 720;
@@ -124,6 +124,21 @@ constexpr std::int32_t kDialogRadius = 6;
 
 // Touch: a press that travels at least this far before release is a swipe.
 constexpr std::int32_t kSwipeThreshold = 60;
+
+constexpr std::int32_t kViewerUploadX = 170;
+constexpr std::uint32_t kUploadNoticeFrames = 240;
+
+// Upload panel: slides in from the right, sharing the grid's header and footer.
+constexpr std::int32_t kPanelWidth = 480;
+constexpr std::int32_t kPanelX = kWidth - kPanelWidth;
+constexpr std::int32_t kPanelRowInset = 24;
+constexpr std::int32_t kPanelRowWidth = kPanelWidth - 2 * kPanelRowInset;
+constexpr std::int32_t kPanelRowY = 112;
+constexpr std::int32_t kPanelRowHeight = 88;
+constexpr std::int32_t kPanelRowStride = 104;
+constexpr std::size_t kPanelVisibleRows = 5;
+constexpr double kPanelSpringStiffness = 320.0;
+constexpr double kPanelSpringDamping = 30.0;
 
 // Screen transitions: ~200 ms at 60 FPS. Grid<->Viewer and viewer browsing
 // dip through black; dialogs rise this many pixels while their dim fades in.
@@ -149,7 +164,8 @@ constexpr std::int32_t kSetupQrPanel = 320;
 constexpr std::int32_t kSetupTextX = 600;
 
 enum class HintTag {
-    View, PlayPause, Prev, Next, Share, Back, MultiSelect, GroupDate, Update
+    View, PlayPause, Prev, Next, Share, Back, MultiSelect, GroupDate, Update,
+    Uploads
 };
 
 struct CaptureDate {
@@ -373,6 +389,51 @@ std::string playback_time(std::uint64_t milliseconds) {
         (remainder < 10 ? "0" : "") + std::to_string(remainder);
 }
 
+std::string capture_count(std::size_t count) {
+    return std::to_string(count) + (count == 1 ? " capture" : " captures");
+}
+
+// Lists that keep the selected row on screen scroll only once it passes the end.
+std::size_t first_visible_row(std::size_t selected, std::size_t visible_rows) {
+    return selected >= visible_rows ? selected - (visible_rows - 1) : 0;
+}
+
+BotResult send_share(TelegramBot &bot, const ShareRequest &request,
+                     TelegramBot::TransferProgress progress) {
+    if (!request.merge_videos) {
+        return send_telegram_batches(
+            request.media, std::move(progress),
+            [&](const MediaItem &media, TelegramBot::TransferProgress batch_progress) {
+                return bot.send_media(media, request.chat, std::move(batch_progress));
+            },
+            [&](const std::vector<MediaItem> &media,
+                TelegramBot::TransferProgress batch_progress) {
+                return bot.send_media_group(media, request.chat,
+                                            std::move(batch_progress));
+            });
+    }
+    (void)mkdir("sdmc:/switch", 0777);
+    (void)mkdir("sdmc:/switch/nxgallery", 0777);
+    std::uint64_t merge_total = 0;
+    VideoMergeResult merged = merge_videos(
+        request.media, kMergedVideoPath,
+        [&](std::uint64_t current, std::uint64_t total) {
+            merge_total = total;
+            return progress(current, total * 2);
+        });
+    if (!merged.success) return {false, std::move(merged.message)};
+    BotResult result = bot.send_media(
+        merged.media, request.chat,
+        [&](std::uint64_t current, std::uint64_t total) {
+            // curl reports a zero total until it starts sending the body.
+            if (total == 0) return progress(merge_total, merge_total * 2);
+            // The body is slightly larger than the media, so scale it to the second half.
+            return progress(merge_total + merge_total * current / total, merge_total * 2);
+        });
+    (void)std::remove(kMergedVideoPath);
+    return result;
+}
+
 std::string playback_time_precise(std::uint64_t milliseconds) {
     const std::uint64_t seconds = milliseconds / 1000U;
     const std::uint64_t minutes = seconds / 60U;
@@ -409,10 +470,9 @@ class GalleryApplication::GalleryElement final : public pu::ui::elm::Element {
 public:
     GalleryElement(GalleryController &controller, std::string &status,
                    VideoPlayer &video_player,
-                   std::atomic<std::uint64_t> &transfer_current,
-                   std::atomic<std::uint64_t> &transfer_total,
-                   std::atomic<bool> &transfer_cancel_requested,
-                   std::atomic<bool> &video_merge_preparing,
+                   const std::vector<UploadStatus> &uploads,
+                   const std::uint64_t &selected_upload_id,
+                   const std::string &upload_notice,
                    bool &setup_active, std::string &setup_url,
                    std::string &setup_notice, bool &setup_fullscreen,
                    bool &album_loading, bool &update_notice_active,
@@ -427,9 +487,8 @@ public:
                    std::int32_t &scrub_direction, std::int64_t &scrub_offset_ms,
                    bool constrained_applet)
         : controller_(controller), status_(status), video_player_(video_player),
-          transfer_current_(transfer_current), transfer_total_(transfer_total),
-          transfer_cancel_requested_(transfer_cancel_requested),
-          video_merge_preparing_(video_merge_preparing),
+          uploads_(uploads), selected_upload_id_(selected_upload_id),
+          upload_notice_(upload_notice),
           setup_active_(setup_active), setup_url_(setup_url),
           setup_notice_(setup_notice), setup_fullscreen_(setup_fullscreen),
           album_loading_(album_loading),
@@ -485,24 +544,17 @@ public:
         switch (controller_.screen()) {
             case Screen::Grid:
                 render_grid(drawer);
-                if (transition_from_ == Screen::ChatPicker && transition_t_ < 1.0) {
-                    render_chat_picker(drawer, 1.0 - transition_linear_t_,
-                                       static_cast<std::int32_t>(
-                                           transition_t_ * kDialogRiseHeight));
-                }
+                render_closing_dialog(drawer);
                 break;
             case Screen::Viewer:
                 render_viewer(drawer);
-                if (transition_from_ == Screen::ChatPicker && transition_t_ < 1.0) {
-                    render_chat_picker(drawer, 1.0 - transition_linear_t_,
-                                       static_cast<std::int32_t>(
-                                           transition_t_ * kDialogRiseHeight));
-                }
+                render_closing_dialog(drawer);
                 break;
-            case Screen::ChatPicker: render_share_background(drawer); render_chat_picker(drawer); break;
-            case Screen::Sending: render_share_background(drawer); render_sending(drawer); break;
-            case Screen::Result: render_share_background(drawer); render_result(drawer); break;
+            case Screen::ChatPicker: render_dialog_background(drawer); render_chat_picker(drawer); break;
+            case Screen::Uploads: render_dialog_background(drawer); break;
         }
+        advance_upload_panel();
+        if (panel_position_ > 0.0) render_uploads(drawer);
         if (setup_active_) render_token_setup(drawer);
         else if (update_notice_active_) render_update_notice(drawer);
         render_screen_fade(drawer);
@@ -816,9 +868,7 @@ private:
     // The dim layer fades in only when a dialog opens over Grid or Viewer;
     // between two dialog screens it stays opaque so the backdrop never flashes.
     double dim_progress() const {
-        const bool from_dialog = transition_from_ == Screen::ChatPicker ||
-            transition_from_ == Screen::Sending ||
-            transition_from_ == Screen::Result;
+        const bool from_dialog = transition_from_ == Screen::ChatPicker;
         return from_dialog ? 1.0 : transition_t_;
     }
 
@@ -889,11 +939,20 @@ private:
         fitted_image(drawer, thumbnail(index), x, y, kCellWidth, kCellHeight,
                      thumbnail_alpha(index));
         if (media[index].kind == MediaKind::Video) {
-            drawer->RenderRoundedRectangleFill({0, 0, 0, 170},
-                                               x + kCellWidth - 58,
-                                               y + kCellHeight - 32, 50, 24, 4);
-            text(drawer, "▶", 16, kWhite,
-                 x + kCellWidth - 45, y + kCellHeight - 30);
+            std::string label = "▶";
+            if (media[index].duration_ms > 0) {
+                // Captures run a few frames off whole seconds; round to the nearest.
+                label += " " + playback_time(
+                    std::max<std::uint64_t>(1000U, media[index].duration_ms + 500U));
+            }
+            const pu::sdl2::Texture texture = text_texture(label, 16, kWhite);
+            if (texture != nullptr) {
+                const std::int32_t width = pu::ui::render::GetTextureWidth(texture) + 20;
+                const std::int32_t badge_x = x + kCellWidth - 8 - width;
+                drawer->RenderRoundedRectangleFill({0, 0, 0, 170}, badge_x,
+                                                   y + kCellHeight - 32, width, 24, 4);
+                drawer->RenderTexture(texture, badge_x + 10, y + kCellHeight - 30);
+            }
         }
         if (!controller_.multi_select_active()) return;
         const bool marked = controller_.is_media_selected(index);
@@ -1035,26 +1094,115 @@ private:
         }
     }
 
+    const UploadStatus *active_upload() const {
+        const auto active = std::find_if(
+            uploads_.begin(), uploads_.end(), [](const UploadStatus &upload) {
+                return upload.state == UploadState::Sending ||
+                    upload.state == UploadState::Cancelling;
+            });
+        return active == uploads_.end() ? nullptr : &*active;
+    }
+
+    bool showing_upload_notice() const {
+        return uploads_.empty() ||
+            (!upload_notice_.empty() && active_upload() == nullptr);
+    }
+
+    // One line on what the queue is doing, or how the last upload ended.
+    std::string upload_summary() const {
+        if (showing_upload_notice()) return clipped(upload_notice_, 48);
+        std::string label;
+        const auto append = [&label](const std::string &part) {
+            label += (label.empty() ? " " : " · ") + part;
+        };
+        const auto count = [this](UploadState state) {
+            return std::count_if(uploads_.begin(), uploads_.end(),
+                                 [state](const UploadStatus &upload) {
+                                     return upload.state == state;
+                                 });
+        };
+        if (const UploadStatus *active = active_upload()) {
+            append(upload_progress_label(*active));
+        }
+        if (const auto waiting = count(UploadState::Waiting)) {
+            append(std::to_string(waiting) + " waiting");
+        }
+        if (const auto failed = count(UploadState::Failed)) {
+            append(std::to_string(failed) + " failed");
+        }
+        return label;
+    }
+
+    void render_upload_summary(pu::ui::render::Renderer::Ref &drawer,
+                               const std::string &summary, std::int32_t x,
+                               std::int32_t text_y, pu::ui::Color color,
+                               bool align_right, std::int32_t zone_y,
+                               std::int32_t zone_height) {
+        const bool stopped = !showing_upload_notice() && std::all_of(
+            uploads_.begin(), uploads_.end(), [](const UploadStatus &upload) {
+                return upload.state == UploadState::Failed;
+            });
+        const pu::sdl2::Texture texture =
+            text_texture(summary, 18, stopped ? kFailure : color);
+        if (texture == nullptr) return;
+        const std::int32_t width = pu::ui::render::GetTextureWidth(texture);
+        if (align_right) x -= width;
+        drawer->RenderTexture(texture, x, text_y);
+        if (!uploads_.empty()) {
+            hint_zones_.push_back({x - 24, zone_y, width + 48, zone_height,
+                                   HintTag::Uploads});
+        }
+    }
+
+    static std::string upload_progress_label(const UploadStatus &upload) {
+        if (upload.state == UploadState::Cancelling) return "Cancelling";
+        return (upload.merging ? "Merging " : "Sending ") +
+            std::to_string(upload.percent()) + "%";
+    }
+
+    void render_bar(pu::ui::render::Renderer::Ref &drawer, std::int32_t x,
+                    std::int32_t y, std::int32_t width, std::int32_t height,
+                    unsigned int percent) {
+        drawer->RenderRoundedRectangleFill({205, 205, 208, 255},
+                                           x, y, width, height, height / 2);
+        if (percent == 0) return;
+        drawer->RenderRoundedRectangleFill(
+            kAccent, x, y,
+            std::max<std::int32_t>(height, static_cast<std::int32_t>(percent) * width / 100),
+            height, height / 2);
+    }
+
     void render_grid(pu::ui::render::Renderer::Ref &drawer) {
         drawer->RenderRectangleFill(kBackground, 0, 0, kWidth, kHeight);
-        text(drawer, controller_.multi_select_active() ? "Select captures" : "Album",
+        const auto &media = controller_.media();
+        const std::size_t selected_count = controller_.selected_media_count();
+        text(drawer, !controller_.multi_select_active() ? "Album" :
+                 selected_count == 0 ? "Select captures" :
+                 std::to_string(selected_count) + " selected",
              29, kInk, 60, 27);
         drawer->RenderRectangleFill(kRule, kRuleInsetX, kHeaderRuleY,
                                     kWidth - 2 * kRuleInsetX, 1);
-        const auto &media = controller_.media();
-        if (controller_.multi_select_active()) {
-            text_right(drawer,
-                       std::to_string(controller_.selected_media_count()) + " selected",
-                       18, kMuted, kWidth - 60, 40);
-        } else if (!media.empty()) {
-            text_right(drawer, std::to_string(media.size()) + " captures", 18,
-                       kMuted, kWidth - 60, 40);
-        } else if (album_loading_) {
+        // The header rule doubles as the progress bar of the running upload.
+        if (const UploadStatus *active = active_upload()) {
+            drawer->RenderRectangleFill(
+                kAccent, kRuleInsetX, kHeaderRuleY - 1,
+                static_cast<std::int32_t>(active->percent()) *
+                    (kWidth - 2 * kRuleInsetX) / 100, 3);
+        }
+        const std::string upload_text = upload_summary();
+        if (!upload_text.empty()) {
+            render_upload_summary(drawer, upload_text, kWidth - 60, 40, kMuted, true,
+                                  0, kHeaderRuleY);
+        } else if (!controller_.multi_select_active() && !media.empty()) {
+            text_right(drawer, capture_count(media.size()), 18, kMuted,
+                       kWidth - 60, 40);
+        }
+        if (media.empty() && album_loading_) {
             text_center(drawer, "Loading captures...", 25, kInk,
                         kWidth / 2, 320);
             text_center(drawer, "The gallery will fill in as captures become ready.",
                         18, kMuted, kWidth / 2, 366);
-        } else {
+        } else if (media.empty()) {
             text_center(drawer, "There are no screenshots or videos.", 25, kInk,
                         kWidth / 2, 320);
             text_center(drawer, "Captures taken with the Capture Button will appear here.",
@@ -1082,8 +1230,14 @@ private:
               kWidth - 60, 663, 22, kInk, kFooterRuleY + 1, kHeight - kFooterRuleY - 1);
     }
 
-    void render_share_background(pu::ui::render::Renderer::Ref &drawer) {
-        if (controller_.share_origin() == Screen::Grid) render_grid(drawer);
+    void render_closing_dialog(pu::ui::render::Renderer::Ref &drawer) {
+        if (transition_t_ >= 1.0 || transition_from_ != Screen::ChatPicker) return;
+        render_chat_picker(drawer, 1.0 - transition_linear_t_,
+                           static_cast<std::int32_t>(transition_t_ * kDialogRiseHeight));
+    }
+
+    void render_dialog_background(pu::ui::render::Renderer::Ref &drawer) {
+        if (controller_.dialog_origin() == Screen::Grid) render_grid(drawer);
         else render_viewer(drawer);
     }
 
@@ -1219,6 +1373,11 @@ private:
             text(drawer, std::to_string(controller_.selected_media_index() + 1) +
                  " / " + std::to_string(media.size()), 18, kOverlayInk, 40, 678);
         }
+        const std::string upload_text = upload_summary();
+        if (!upload_text.empty()) {
+            render_upload_summary(drawer, upload_text, kViewerUploadX, 678, kOverlayInk,
+                                  false, kHeight - kViewerBarHeight, kViewerBarHeight);
+        }
         std::vector<HintItem> viewer_hints;
         if (video_selected) viewer_hints.push_back({" Play/Pause", HintTag::PlayPause, 36});
         viewer_hints.push_back({"", HintTag::Prev, 8});
@@ -1268,6 +1427,101 @@ private:
         }
     }
 
+    void render_selected_row(pu::ui::render::Renderer::Ref &drawer, std::int32_t x,
+                             std::int32_t y, std::int32_t width, std::int32_t height,
+                             double opacity = 1.0) {
+        drawer->RenderRoundedRectangleFill(with_opacity(kRowFace, opacity),
+                                           x, y, width, height, 6);
+        const pu::ui::Color pulse = with_opacity(pulse_color(), opacity);
+        for (std::int32_t inset = 0; inset < 3; ++inset) {
+            drawer->RenderRoundedRectangle(pulse, x - inset, y - inset,
+                                           width + 2 * inset, height + 2 * inset, 6);
+        }
+    }
+
+    // Springs toward open or closed from wherever it is, so reversing mid-slide is smooth.
+    void advance_upload_panel() {
+        const auto now = std::chrono::steady_clock::now();
+        const double elapsed = std::min(
+            std::chrono::duration<double>(now - panel_time_).count(),
+            kGridScrollMaximumFrameDelta);
+        panel_time_ = now;
+        const double target = controller_.screen() == Screen::Uploads ? 1.0 : 0.0;
+        constexpr int kSteps = 8;
+        for (int step = 0; step < kSteps; ++step) {
+            panel_velocity_ += ((target - panel_position_) * kPanelSpringStiffness -
+                                panel_velocity_ * kPanelSpringDamping) * elapsed / kSteps;
+            panel_position_ += panel_velocity_ * elapsed / kSteps;
+        }
+        const bool settled = std::abs(target - panel_position_) < 0.001 &&
+            std::abs(panel_velocity_) < 0.01;
+        if (settled || (target == 0.0 && panel_position_ < 0.0)) {
+            panel_position_ = target;
+            panel_velocity_ = 0.0;
+        }
+    }
+
+    void render_uploads(pu::ui::render::Renderer::Ref &drawer) {
+        const std::int32_t x = kWidth - static_cast<std::int32_t>(
+            std::lround(panel_position_ * kPanelWidth));
+        drawer->RenderRectangleFill(with_opacity({0, 0, 0, 110}, panel_position_),
+                                    0, 0, kWidth, kHeight);
+        // Reaches the screen edge even while the spring overshoots.
+        drawer->RenderRectangleFill(kDialogFace, x, 0,
+                                    std::max(kWidth - x, kPanelWidth), kHeight);
+        text(drawer, "Uploads", 29, kInk, x + kPanelRowInset + 16, 27);
+        drawer->RenderRectangleFill(kRule, x + kPanelRowInset, kHeaderRuleY,
+                                    kPanelRowWidth, 1);
+        if (uploads_.empty()) {
+            text_center(drawer, "Nothing is uploading.", 22, kMuted,
+                        x + kPanelWidth / 2, 340);
+        }
+        const auto selected_upload = std::find_if(
+            uploads_.begin(), uploads_.end(), [this](const UploadStatus &upload) {
+                return upload.id == selected_upload_id_;
+            });
+        const bool any = selected_upload != uploads_.end();
+        const std::size_t selected = static_cast<std::size_t>(
+            selected_upload - uploads_.begin());
+        const std::size_t start = any ?
+            first_visible_row(selected, kPanelVisibleRows) : 0;
+        const std::int32_t row_x = x + kPanelRowInset;
+        for (std::size_t row = 0;
+             row < kPanelVisibleRows && start + row < uploads_.size(); ++row) {
+            const UploadStatus &upload = uploads_[start + row];
+            const std::int32_t row_y = kPanelRowY +
+                static_cast<std::int32_t>(row) * kPanelRowStride;
+            if (start + row == selected) {
+                render_selected_row(drawer, row_x, row_y, kPanelRowWidth, kPanelRowHeight);
+            }
+            text(drawer, clipped(capture_count(upload.captures) + " · " +
+                                 upload.destination, 34),
+                 22, kInk, row_x + 16, row_y + 10);
+            const std::int32_t status_y = row_y + 43;
+            if (upload.state == UploadState::Failed) {
+                text(drawer, clipped(upload.message, 46), 17, kFailure,
+                     row_x + 16, status_y);
+            } else if (upload.state == UploadState::Waiting) {
+                text(drawer, "Waiting", 17, kMuted, row_x + 16, status_y);
+            } else {
+                text(drawer, upload_progress_label(upload), 17, kMuted,
+                     row_x + 16, status_y);
+                render_bar(drawer, row_x + 16, row_y + 73, kPanelRowWidth - 32, 6,
+                           upload.percent());
+            }
+        }
+        drawer->RenderRectangleFill(kRule, x + kPanelRowInset, kFooterRuleY,
+                                    kPanelRowWidth, 1);
+        const bool failed = any && selected_upload->state == UploadState::Failed;
+        const bool removable = any && selected_upload->state != UploadState::Cancelling;
+        const std::int32_t third = kPanelWidth / 3;
+        text_center(drawer, " Retry", 22, failed ? kInk : kMuted,
+                    x + third / 2, 663);
+        text_center(drawer, failed ? " Remove" : " Cancel", 22,
+                    removable ? kInk : kMuted, x + third + third / 2, 663);
+        text_center(drawer, " Close", 22, kInk, x + 2 * third + third / 2, 663);
+    }
+
     void render_chat_picker(pu::ui::render::Renderer::Ref &drawer,
                             double opacity = 1.0,
                             std::optional<std::int32_t> rise_override = std::nullopt) {
@@ -1289,27 +1543,17 @@ private:
                         18, kMuted, kWidth / 2, 344 + rise);
         }
         const std::size_t selected = controller_.selected_chat_index();
-        const std::size_t start = selected >= kPickerVisibleRows
-            ? selected - (kPickerVisibleRows - 1) : 0;
+        const std::size_t start = first_visible_row(selected, kPickerVisibleRows);
         for (std::size_t row = 0; row < kPickerVisibleRows && start + row < chats.size(); ++row) {
             const std::size_t index = start + row;
             const std::int32_t row_y = kPickerRowY + rise +
                 static_cast<std::int32_t>(row) * kPickerRowStride;
             if (index == selected) {
-                drawer->RenderRoundedRectangleFill(with_opacity(kRowFace, opacity),
-                                                   kPickerRowX, row_y,
-                                                   kPickerRowWidth, kPickerRowHeight, 6);
-                const pu::ui::Color pulse = with_opacity(pulse_color(), opacity);
-                for (std::int32_t inset = 0; inset < 3; ++inset) {
-                    drawer->RenderRoundedRectangle(pulse, kPickerRowX - inset,
-                                                   row_y - inset,
-                                                   kPickerRowWidth + 2 * inset,
-                                                   kPickerRowHeight + 2 * inset, 6);
-                }
+                render_selected_row(drawer, kPickerRowX, row_y, kPickerRowWidth,
+                                    kPickerRowHeight, opacity);
             } else if (row + 1 < kPickerVisibleRows && index + 1 < chats.size()) {
                 drawer->RenderRectangleFill(with_opacity({215, 215, 218, 255}, opacity),
-                                            kPickerRowX,
-                                            row_y + kPickerRowHeight + 1,
+                                            kPickerRowX, row_y + kPickerRowHeight + 1,
                                             kPickerRowWidth, 1);
             }
             text(drawer, clipped(chats[index].title, 44), 23, kInk,
@@ -1369,31 +1613,6 @@ private:
                     kWidth / 2, kDialogButtonY + 20 + rise);
     }
 
-    void render_sending(pu::ui::render::Renderer::Ref &drawer) {
-        const bool cancelling = transfer_cancel_requested_.load();
-        const bool merging = video_merge_preparing_.load();
-        render_progress_panel(
-            drawer, cancelling ? "Cancelling transfer..." :
-                (merging ? "Merging selected videos..." :
-                           "Sending to Telegram..."),
-            merging ? "Preparing merged video..." : "Preparing upload...",
-            cancelling ? "Waiting for Telegram to stop" : " Cancel",
-            transfer_current_.load(), transfer_total_.load(), dialog_rise());
-    }
-
-    void render_result(pu::ui::render::Renderer::Ref &drawer) {
-        const std::int32_t rise = dialog_rise();
-        dialog_face(drawer, 170, kDialogX, kDialogY + rise, kDialogWidth,
-                    kDialogHeight, kDialogButtonY + rise);
-        const bool success = controller_.share_succeeded();
-        text_center(drawer, success ? "Shared" : "Could not share", 29,
-                    success ? kSuccess : kFailure, kWidth / 2, 252 + rise);
-        text_center(drawer, clipped(controller_.result_message(), 58), 20, kInk,
-                    kWidth / 2, 322 + rise);
-        text_center(drawer, "OK", 24, kDialogAction, kWidth / 2,
-                    kDialogButtonY + 20 + rise);
-    }
-
     void render_update_notice(pu::ui::render::Renderer::Ref &drawer) {
         const std::int32_t rise = dialog_rise();
         if (update_installing_) {
@@ -1415,10 +1634,9 @@ private:
     GalleryController &controller_;
     std::string &status_;
     VideoPlayer &video_player_;
-    std::atomic<std::uint64_t> &transfer_current_;
-    std::atomic<std::uint64_t> &transfer_total_;
-    std::atomic<bool> &transfer_cancel_requested_;
-    std::atomic<bool> &video_merge_preparing_;
+    const std::vector<UploadStatus> &uploads_;
+    const std::uint64_t &selected_upload_id_;
+    const std::string &upload_notice_;
     bool &setup_active_;
     std::string &setup_url_;
     std::string &setup_notice_;
@@ -1467,6 +1685,9 @@ private:
     double transition_linear_t_{1.0};
     double transition_t_{1.0};
     std::chrono::steady_clock::time_point grid_scroll_render_time_{};
+    std::chrono::steady_clock::time_point panel_time_{};
+    double panel_position_{};
+    double panel_velocity_{};
     bool viewer_navigation_transition_{};
     bool shown_update_notice_{};
 };
@@ -1491,9 +1712,11 @@ GalleryApplication::GalleryApplication(pu::ui::render::Renderer::Ref renderer,
 }
 
 GalleryApplication::~GalleryApplication() {
+    upload_queue_.stop();
     if (setup_server_) setup_server_->stop();
     update_cancel_requested_ = true;
-    if (share_worker_.joinable()) share_worker_.join();
+    duration_cancel_requested_ = true;
+    if (duration_worker_.joinable()) duration_worker_.join();
     if (chat_refresh_worker_.joinable()) chat_refresh_worker_.join();
     if (album_worker_.joinable()) album_worker_.join();
     if (update_worker_.joinable()) update_worker_.join();
@@ -1505,9 +1728,8 @@ void GalleryApplication::OnLoad() {
     layout_ = pu::ui::Layout::New();
     layout_->SetBackgroundColor(kBackground);
     element_ = std::make_shared<GalleryElement>(controller_, status_, *video_player_,
-                                                transfer_current_, transfer_total_,
-                                                transfer_cancel_requested_,
-                                                video_merge_preparing_,
+                                                uploads_, selected_upload_id_,
+                                                upload_notice_,
                                                 setup_active_, setup_url_,
                                                 setup_notice_, setup_fullscreen_,
                                                 album_loading_,
@@ -1533,10 +1755,11 @@ void GalleryApplication::OnLoad() {
                 status_ = video_player_->status();
             }
         }
-        poll_share_worker();
+        poll_uploads();
         poll_chat_refresh();
         poll_token_setup();
         poll_album_scan();
+        poll_duration_scan();
         poll_release_update();
         start_deferred_background_work();
         advance_automation();
@@ -1669,6 +1892,48 @@ void GalleryApplication::poll_album_scan() {
     if (!album->error.empty()) status_ = std::move(album->error);
     else if (album->truncated) status_ = "Album limited to the newest 5000 captures";
     else if (status_ == "Loading captures...") status_.clear();
+    start_duration_scan();
+}
+
+void GalleryApplication::start_duration_scan() {
+    std::vector<std::pair<std::size_t, MediaItem>> videos;
+    const auto &media = controller_.media();
+    for (std::size_t index = 0; index < media.size(); ++index) {
+        if (media[index].kind == MediaKind::Video) videos.push_back({index, media[index]});
+    }
+    if (videos.empty() || duration_worker_.joinable()) return;
+    try {
+        duration_worker_ = std::thread([this, videos = std::move(videos)] {
+            const auto started = std::chrono::steady_clock::now();
+            std::size_t resolved = 0;
+            for (const auto &[index, video] : videos) {
+                if (duration_cancel_requested_) return;
+                const std::uint64_t duration = read_video_duration_ms(video);
+                if (duration == 0) continue;
+                ++resolved;
+                std::lock_guard<std::mutex> lock(duration_mutex_);
+                durations_.push_back({index, duration});
+            }
+            std::printf("NXGALLERY_DIAGNOSTIC event=duration_scan videos=%zu resolved=%zu elapsed_ms=%lld\n",
+                        videos.size(), resolved, static_cast<long long>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - started).count()));
+        });
+    } catch (const std::exception &error) {
+        std::printf("NXGALLERY_DIAGNOSTIC event=duration_scan state=start_failed message=%s\n",
+                    error.what());
+    }
+}
+
+void GalleryApplication::poll_duration_scan() {
+    std::vector<std::pair<std::size_t, std::uint64_t>> durations;
+    {
+        std::lock_guard<std::mutex> lock(duration_mutex_);
+        durations.swap(durations_);
+    }
+    for (const auto &[index, duration] : durations) {
+        controller_.set_media_duration(index, duration);
+    }
 }
 
 void GalleryApplication::advance_automation() {
@@ -1722,7 +1987,7 @@ void GalleryApplication::advance_automation() {
         }
         automation_send_started_ = true;
         auto request = controller_.handle(Action::Confirm);
-        if (request) start_share(std::move(*request));
+        if (request) enqueue_share(std::move(*request));
     }
 #endif
 }
@@ -1734,71 +1999,59 @@ void GalleryApplication::open_chat_picker() {
     controller_.handle(Action::Share);
 }
 
-void GalleryApplication::start_share(ShareRequest request) {
-    if (!bot_ || share_worker_.joinable() || request.media.empty()) {
-        controller_.finish_share(false, "Telegram is unavailable");
-        return;
+UploadQueue::Sender GalleryApplication::share_sender() const {
+    return [bot = bot_](const ShareRequest &share, TelegramBot::TransferProgress progress) {
+        return send_share(*bot, share, std::move(progress));
+    };
+}
+
+void GalleryApplication::enqueue_share(ShareRequest request) {
+    if (!bot_) return;
+    upload_queue_.enqueue(std::move(request), share_sender());
+}
+
+void GalleryApplication::retry_selected_upload() {
+    if (bot_) upload_queue_.retry(selected_upload_id_, share_sender());
+}
+
+void GalleryApplication::open_uploads() {
+    if (uploads_.empty()) return;
+    cancel_video_scrub();
+    if (video_player_) video_player_->stop();
+    selected_upload_id_ = uploads_.front().id;
+    controller_.handle(Action::ShowUploads);
+}
+
+std::size_t GalleryApplication::selected_upload_index() const {
+    return static_cast<std::size_t>(std::find_if(
+        uploads_.begin(), uploads_.end(), [this](const UploadStatus &upload) {
+            return upload.id == selected_upload_id_;
+        }) - uploads_.begin());
+}
+
+void GalleryApplication::move_upload_selection(std::int32_t step) {
+    if (uploads_.empty()) return;
+    const std::int64_t last = static_cast<std::int64_t>(uploads_.size()) - 1;
+    const std::int64_t index = std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(selected_upload_index()) + step, 0, last);
+    selected_upload_id_ = uploads_[static_cast<std::size_t>(index)].id;
+}
+
+void GalleryApplication::poll_uploads() {
+    const std::size_t selected = selected_upload_index();
+    uploads_ = upload_queue_.snapshot();
+    // When the selected upload leaves the queue, its neighbour takes over.
+    if (!uploads_.empty() && selected_upload_index() == uploads_.size()) {
+        selected_upload_id_ = uploads_[std::min(selected, uploads_.size() - 1)].id;
     }
-    transfer_current_ = 0;
-    std::uint64_t expected_total = 0;
-    for (const MediaItem &item : request.media) expected_total += item.size;
-    transfer_total_ = request.merge_videos ? expected_total * 2 : expected_total;
-    transfer_cancel_requested_ = false;
-    video_merge_preparing_ = request.merge_videos;
-    share_worker_ = std::thread([this, request = std::move(request)]() mutable {
-        auto progress =
-            [this](std::uint64_t current, std::uint64_t total) {
-                transfer_current_ = current;
-                if (total > 0) transfer_total_ = total;
-                return !transfer_cancel_requested_.load();
-            };
-        BotResult result;
-        if (request.merge_videos) {
-            (void)mkdir("sdmc:/switch", 0777);
-            (void)mkdir("sdmc:/switch/nxgallery", 0777);
-            std::uint64_t merge_total = 0;
-            VideoMergeResult merged = merge_videos(
-                request.media, kMergedVideoPath,
-                [this, &merge_total](std::uint64_t current,
-                                     std::uint64_t total) {
-                    merge_total = total;
-                    transfer_current_ = current;
-                    transfer_total_ = total * 2;
-                    return !transfer_cancel_requested_.load();
-                });
-            video_merge_preparing_ = false;
-            if (!merged.success) {
-                result = {false, std::move(merged.message)};
-            } else {
-                auto upload_progress =
-                    [this, merge_total](std::uint64_t current,
-                                        std::uint64_t total) {
-                        transfer_current_ = merge_total + current;
-                        transfer_total_ = merge_total + total;
-                        return !transfer_cancel_requested_.load();
-                    };
-                result = bot_->send_media(merged.media, request.chat,
-                                          std::move(upload_progress));
-                (void)std::remove(kMergedVideoPath);
-            }
-        } else {
-            video_merge_preparing_ = false;
-            result = send_telegram_batches(
-                request.media, progress,
-                [this, &request](const MediaItem &media,
-                                 TelegramBot::TransferProgress batch_progress) {
-                    return bot_->send_media(media, request.chat,
-                                            std::move(batch_progress));
-                },
-                [this, &request](const std::vector<MediaItem> &media,
-                                 TelegramBot::TransferProgress batch_progress) {
-                    return bot_->send_media_group(media, request.chat,
-                                                  std::move(batch_progress));
-                });
-        }
-        std::lock_guard<std::mutex> lock(share_mutex_);
-        share_result_ = std::move(result);
-    });
+    if (auto notice = upload_queue_.take_notice()) {
+        std::printf("NXGALLERY_DIAGNOSTIC event=upload_finished remaining=%zu\n",
+                    uploads_.size());
+        upload_notice_ = std::move(*notice);
+        upload_notice_frames_ = kUploadNoticeFrames;
+    } else if (upload_notice_frames_ > 0 && --upload_notice_frames_ == 0) {
+        upload_notice_.clear();
+    }
 }
 
 void GalleryApplication::start_chat_refresh() {
@@ -1830,17 +2083,6 @@ void GalleryApplication::poll_chat_refresh() {
     if (chat_refresh_worker_.joinable()) chat_refresh_worker_.join();
     controller_.set_chats(std::move(chats));
     status_ = std::move(result->message);
-}
-
-void GalleryApplication::poll_share_worker() {
-    std::optional<BotResult> result;
-    {
-        std::lock_guard<std::mutex> lock(share_mutex_);
-        result.swap(share_result_);
-    }
-    if (!result) return;
-    if (share_worker_.joinable()) share_worker_.join();
-    controller_.finish_share(result->success, std::move(result->message));
 }
 
 void GalleryApplication::toggle_video_playback() {
@@ -2015,6 +2257,12 @@ void GalleryApplication::on_swipe(std::int32_t dx, std::int32_t dy) {
         controller_.handle(dx < 0 ? Action::Right : Action::Left);
         return;
     }
+    if (controller_.screen() == Screen::Uploads) {
+        const std::int32_t step = static_cast<std::int32_t>(kPanelVisibleRows);
+        if (vertical) move_upload_selection(dy < 0 ? step : -step);
+        else if (dx > 0) controller_.handle(Action::Back);
+        return;
+    }
     if (controller_.screen() == Screen::ChatPicker && vertical) {
         const auto &chats = controller_.chats();
         if (chats.empty()) return;
@@ -2045,6 +2293,7 @@ bool GalleryApplication::dispatch_hint(pu::ui::TouchPoint touch) {
             controller_.handle(Action::ToggleMultiSelect);
             break;
         case HintTag::GroupDate: toggle_grid_grouping(); break;
+        case HintTag::Uploads: open_uploads(); break;
         case HintTag::Update: start_release_install(); break;
         case HintTag::Back:
             cancel_video_scrub();
@@ -2121,12 +2370,12 @@ void GalleryApplication::on_touch(pu::ui::TouchPoint touch) {
         if (touch.HitsRegion(kPickerX + 3 * quarter, kPickerButtonY, quarter,
                              kPickerButtonHeight)) {
             auto request = controller_.handle(Action::Confirm);
-            if (request) start_share(std::move(*request));
+            if (request) enqueue_share(std::move(*request));
             return;
         }
         const std::size_t selected = controller_.selected_chat_index();
-        const std::size_t start = selected >= 6 ? selected - 5 : 0;
-        for (std::size_t row = 0; row < 6 && start + row < controller_.chats().size(); ++row) {
+        const std::size_t start = first_visible_row(selected, kPickerVisibleRows);
+        for (std::size_t row = 0; row < kPickerVisibleRows && start + row < controller_.chats().size(); ++row) {
             if (touch.HitsRegion(kPickerRowX, kPickerRowY +
                                  static_cast<std::int32_t>(row) * kPickerRowStride,
                                  kPickerRowWidth, kPickerRowHeight)) {
@@ -2136,14 +2385,30 @@ void GalleryApplication::on_touch(pu::ui::TouchPoint touch) {
         }
         return;
     }
-    if (controller_.screen() == Screen::Sending) {
-        if (touch.HitsRegion(kDialogX, kDialogButtonY, kDialogWidth, kDialogButtonHeight)) {
-            transfer_cancel_requested_ = true;
-            status_ = "Cancelling Telegram transfer...";
+    if (controller_.screen() == Screen::Uploads) {
+        const std::int32_t third = kPanelWidth / 3;
+        const std::int32_t footer_height = kHeight - kFooterRuleY;
+        if (touch.HitsRegion(0, 0, kPanelX, kHeight) ||
+            touch.HitsRegion(kPanelX + 2 * third, kFooterRuleY, third, footer_height)) {
+            controller_.handle(Action::Back);
+        } else if (touch.HitsRegion(kPanelX + third, kFooterRuleY, third, footer_height)) {
+            upload_queue_.remove(selected_upload_id_);
+        } else if (touch.HitsRegion(kPanelX, kFooterRuleY, third, footer_height)) {
+            retry_selected_upload();
+        } else {
+            const std::size_t start = first_visible_row(selected_upload_index(),
+                                                        kPanelVisibleRows);
+            for (std::size_t row = 0;
+                 row < kPanelVisibleRows && start + row < uploads_.size(); ++row) {
+                if (touch.HitsRegion(kPanelX + kPanelRowInset, kPanelRowY +
+                                     static_cast<std::int32_t>(row) * kPanelRowStride,
+                                     kPanelRowWidth, kPanelRowHeight)) {
+                    selected_upload_id_ = uploads_[start + row].id;
+                    return;
+                }
+            }
         }
-        return;
     }
-    if (controller_.screen() == Screen::Result) controller_.handle(Action::Confirm);
 }
 
 void GalleryApplication::open_token_setup(bool fullscreen) {
@@ -2211,9 +2476,8 @@ void GalleryApplication::poll_token_setup() {
             close_token_setup();
         }
     }
-    // Swapping the bot must wait until no worker thread can still touch it.
-    if (!pending_setup_token_.empty() && !share_worker_.joinable() &&
-        !chat_refresh_worker_.joinable()) {
+    // Swapping the bot must wait until the chat refresh can no longer touch it.
+    if (!pending_setup_token_.empty() && !chat_refresh_worker_.joinable()) {
         apply_setup_token();
     }
 }
@@ -2235,7 +2499,7 @@ void GalleryApplication::apply_setup_token() {
     if (out != nullptr) std::fclose(out);
     std::printf("NXGALLERY_DIAGNOSTIC event=telegram_config_persist path=%s result=%s\n",
                 kTelegramConfigPath, persisted ? "pass" : "fail");
-    bot_ = std::make_unique<TelegramBot>(std::move(config));
+    bot_ = std::make_shared<TelegramBot>(std::move(config));
     telegram_token_present_ = true;
     std::vector<TelegramChat> cached;
     bot_->cached_chats(cached);
@@ -2348,7 +2612,8 @@ void GalleryApplication::on_input(std::uint64_t down, std::uint64_t held,
             // A press that starts on a hint bar is always a tap: the bars are
             // button rows, and drift along them must not turn into a swipe.
             bool on_hint_bar = false;
-            if (controller_.screen() == Screen::Grid) {
+            if (controller_.screen() == Screen::Grid ||
+                controller_.screen() == Screen::Uploads) {
                 on_hint_bar = touch_start_y_ >= kFooterRuleY;
             } else if (controller_.screen() == Screen::Viewer) {
                 on_hint_bar = touch_start_y_ >= kHeight - kViewerBarHeight;
@@ -2360,10 +2625,7 @@ void GalleryApplication::on_input(std::uint64_t down, std::uint64_t held,
                         swipe ? "swipe" : "tap", touch_start_x_, touch_start_y_,
                         dx, dy, static_cast<int>(controller_.screen()));
             if (swipe) {
-                if (controller_.screen() != Screen::Sending &&
-                    controller_.screen() != Screen::Result) {
-                    on_swipe(dx, dy);
-                }
+                on_swipe(dx, dy);
             } else {
                 on_touch(pu::ui::TouchPoint{static_cast<u32>(touch_start_x_),
                                             static_cast<u32>(touch_start_y_)});
@@ -2434,11 +2696,24 @@ void GalleryApplication::on_input(std::uint64_t down, std::uint64_t held,
         controller_.handle(Action::ToggleMultiSelect);
         return;
     }
-    if (controller_.screen() == Screen::Sending) {
-        if ((down & HidNpadButton_B) != 0) {
-            transfer_cancel_requested_ = true;
-            status_ = "Cancelling Telegram transfer...";
+    if (controller_.screen() == Screen::Uploads) {
+        if ((down & (HidNpadButton_B | HidNpadButton_R)) != 0) {
+            controller_.handle(Action::Back);
+        } else if ((down & HidNpadButton_X) != 0) {
+            upload_queue_.remove(selected_upload_id_);
+        } else if ((down & HidNpadButton_A) != 0) {
+            retry_selected_upload();
+        } else if ((direction_fire & HidNpadButton_AnyUp) != 0) {
+            move_upload_selection(-1);
+        } else if ((direction_fire & HidNpadButton_AnyDown) != 0) {
+            move_upload_selection(1);
         }
+        return;
+    }
+    if ((down & HidNpadButton_R) != 0 &&
+        (controller_.screen() == Screen::Grid ||
+         controller_.screen() == Screen::Viewer)) {
+        open_uploads();
         return;
     }
     if (controller_.screen() == Screen::Viewer &&
@@ -2514,7 +2789,7 @@ void GalleryApplication::on_input(std::uint64_t down, std::uint64_t held,
     else if ((direction_fire & HidNpadButton_AnyDown) != 0) {
         if (!move_grid(Action::Down)) controller_.handle(Action::Down);
     }
-    if (request) start_share(std::move(*request));
+    if (request) enqueue_share(std::move(*request));
 }
 
 }  // namespace nxgallery

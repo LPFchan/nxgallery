@@ -16,7 +16,7 @@ void GalleryController::set_media(std::vector<MediaItem> media) {
 }
 
 bool GalleryController::video_merge_available() const {
-    if (share_origin_ != Screen::Grid || !multi_select_active_ ||
+    if (dialog_origin_ != Screen::Grid || !multi_select_active_ ||
         selected_media_indices_.size() < 2) {
         return false;
     }
@@ -43,6 +43,11 @@ void GalleryController::set_chats(std::vector<TelegramChat> chats) {
     chats_ = std::move(chats);
     if (chats_.empty()) chat_index_ = 0;
     else chat_index_ = std::min(chat_index_, chats_.size() - 1);
+}
+
+void GalleryController::set_media_duration(std::size_t index,
+                                           std::uint64_t duration_ms) {
+    if (index < media_.size()) media_[index].duration_ms = duration_ms;
 }
 
 void GalleryController::select_media(std::size_t index) {
@@ -78,7 +83,7 @@ void GalleryController::toggle_current_media_selection() {
 std::vector<MediaItem> GalleryController::media_for_share() const {
     std::vector<MediaItem> selected;
     if (media_.empty()) return selected;
-    if (share_origin_ == Screen::Grid && multi_select_active_) {
+    if (dialog_origin_ == Screen::Grid && multi_select_active_) {
         selected.reserve(selected_media_indices_.size());
         for (auto position = selected_media_indices_.rbegin();
              position != selected_media_indices_.rend(); ++position) {
@@ -122,8 +127,11 @@ std::optional<ShareRequest> GalleryController::handle(Action action) {
                    (!multi_select_active_ || !selected_media_indices_.empty())) {
             chat_index_ = 0;
             video_merge_enabled_ = false;
-            share_origin_ = Screen::Grid;
+            dialog_origin_ = Screen::Grid;
             screen_ = Screen::ChatPicker;
+        } else if (action == Action::ShowUploads) {
+            dialog_origin_ = Screen::Grid;
+            screen_ = Screen::Uploads;
         }
         return std::nullopt;
     }
@@ -134,8 +142,11 @@ std::optional<ShareRequest> GalleryController::handle(Action action) {
         else if (action == Action::Share) {
             chat_index_ = 0;
             video_merge_enabled_ = false;
-            share_origin_ = Screen::Viewer;
+            dialog_origin_ = Screen::Viewer;
             screen_ = Screen::ChatPicker;
+        } else if (action == Action::ShowUploads) {
+            dialog_origin_ = Screen::Viewer;
+            screen_ = Screen::Uploads;
         }
         return std::nullopt;
     }
@@ -143,7 +154,7 @@ std::optional<ShareRequest> GalleryController::handle(Action action) {
         move_chat(action);
         if (action == Action::Back) {
             video_merge_enabled_ = false;
-            screen_ = share_origin_;
+            screen_ = dialog_origin_;
         } else if (action == Action::ToggleVideoMerge &&
                    video_merge_available()) {
             video_merge_enabled_ = !video_merge_enabled_;
@@ -151,27 +162,19 @@ std::optional<ShareRequest> GalleryController::handle(Action action) {
         else if (action == Action::Confirm && !media_.empty() && !chats_.empty()) {
             std::vector<MediaItem> selected = media_for_share();
             if (selected.empty()) return std::nullopt;
-            screen_ = Screen::Sending;
-            return ShareRequest{std::move(selected), chats_[chat_index_],
-                                video_merge_enabled_};
+            ShareRequest request{std::move(selected), chats_[chat_index_],
+                                 video_merge_enabled_};
+            screen_ = dialog_origin_;
+            if (dialog_origin_ == Screen::Grid) {
+                selected_media_indices_.clear();
+                multi_select_active_ = false;
+            }
+            return request;
         }
         return std::nullopt;
     }
-    if (screen_ == Screen::Result && (action == Action::Confirm || action == Action::Back)) {
-        screen_ = share_origin_;
-        if (share_succeeded_ && share_origin_ == Screen::Grid) {
-            selected_media_indices_.clear();
-            multi_select_active_ = false;
-        }
-    }
+    if (screen_ == Screen::Uploads && action == Action::Back) screen_ = dialog_origin_;
     return std::nullopt;
-}
-
-void GalleryController::finish_share(bool success, std::string message) {
-    if (screen_ != Screen::Sending) return;
-    share_succeeded_ = success;
-    result_message_ = std::move(message);
-    screen_ = Screen::Result;
 }
 
 }  // namespace nxgallery

@@ -2,7 +2,7 @@
 
 ## Snapshot
 
-- Last updated: 2026-07-28
+- Last updated: 2026-12-26
 - Overall posture: `active`
 - Current focus: release 0.1.7 and physical Switch validation of lossless video merging, audio playback, large-selection batching, progressive startup, bot onboarding, cached chat UX, and transfer progress
 - Highest-priority blocker: none for SD enumeration, networking, or Telegram photo/video delivery
@@ -11,7 +11,7 @@
 
 ## Current state
 
-The repo-template v1.1.5 operating model is installed. The GitHub repository is public. The portable album, navigation, configuration, and release-version core passes host tests. Production and emulator-automation Plutonium/libnx builds link successfully on `grimoire` through `scripts/switch-docker.sh`. Production builds check the latest stable GitHub release silently at startup and show a bottom-left Minus Update action only for a newer semantic version; installation remains an explicit Minus/touch action, reports byte progress with the Telegram transfer treatment, and verifies the GitHub SHA-256 digest plus NRO structure before swapping the launched executable. Telegram upload is asynchronous, reports whole-selection progress in the share sheet, and keeps runtime configuration outside Git. NX Gallery accepts its own bot configuration or reuses the token in NX Torrent's configuration. Missing credentials open full-screen QR onboarding, while Bot Setup remains available from the Telegram share sheet. Interactive album enumeration begins after the first UI shell is loaded and thumbnails fill one at a time with a short fade; this startup presentation awaits physical-device validation. The grid supports direct X-button sharing and uncapped Plus-button multi-select. Ordered selections are sent sequentially in Bot API batches of up to ten, stop on the first failure or cancellation, and preserve selection unless the full transfer succeeds. Eligible video-only selections can also be losslessly remuxed in order into one streamable MP4 under a 48 MiB ceiling before upload; separate delivery remains the picker default. The temporary merge output is removed after upload, cancellation, or failure. Grid diagnostic chrome and routine chat-refresh/type labels are absent from the operator-facing UI. Chat destinations load from memory immediately while a single launch-time Bot API refresh updates the cache in the background.
+The repo-template v1.1.5 operating model is installed. The GitHub repository is public. The portable album, navigation, configuration, and release-version core passes host tests. Production and emulator-automation Plutonium/libnx builds link successfully on `grimoire` through `scripts/switch-docker.sh`. Production builds check the latest stable GitHub release silently at startup and show a bottom-left Minus Update action only for a newer semantic version; installation remains an explicit Minus/touch action, reports byte progress in a dimmed panel, and verifies the GitHub SHA-256 digest plus NRO structure before swapping the launched executable. Telegram uploads run from a background queue: confirming a destination returns to the grid or viewer, a status line there reports progress, and the R-button Uploads list cancels, removes, or retries individual shares. The queue lasts for the session and is not restored after exit. Runtime configuration stays outside Git. Grid video badges show durations read from each movie's MP4 header after the album scan. The queue and the duration scan pass host tests but await physical-device validation. NX Gallery accepts its own bot configuration or reuses the token in NX Torrent's configuration. Missing credentials open full-screen QR onboarding, while Bot Setup remains available from the Telegram share sheet. Interactive album enumeration begins after the first UI shell is loaded and thumbnails fill one at a time with a short fade; this startup presentation awaits physical-device validation. The grid supports direct X-button sharing and uncapped Plus-button multi-select. Ordered selections are sent sequentially in Bot API batches of up to ten, and stop on the first failure or cancellation; the selection clears once queued, and a retry resumes with the captures not yet delivered. Eligible video-only selections can also be losslessly remuxed in order into one streamable MP4 under a 48 MiB ceiling before upload; separate delivery remains the picker default. The temporary merge output is removed after upload, cancellation, or failure. Grid diagnostic chrome and routine chat-refresh/type labels are absent from the operator-facing UI. Chat destinations load from memory immediately while a single launch-time Bot API refresh updates the cache in the background.
 
 Ryujinx 1.3.3 now passes the photo-delivery pre-hardware gate: the production NRO
 loads its embedded ASET/NACP, renders two virtual-SD fixtures at about 60 FPS,
@@ -32,8 +32,8 @@ downloaded it with visible byte progress, verified its GitHub digest and NRO
 shape, atomically replaced the launched NRO, and preserved the exact v0.1.0
 bytes as `.previous`. A cold relaunch loaded NX Gallery v0.1.1. Vision review
 also confirms that the bottom-left Minus Update affordance matches the A, X,
-and Plus controller hints and that update installation uses the same dimmed,
-rising progress panel and cyan bar as Telegram sending.
+and Plus controller hints and that update installation uses a dimmed,
+rising progress panel with a cyan bar.
 
 Hardware validation is now self-driving: nxlink `--probe` diagnostics cover SD
 enumeration, destination refresh, photo delivery, and MP4 delivery, ending in a
