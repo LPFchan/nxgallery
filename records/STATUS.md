@@ -4,7 +4,7 @@
 
 - Last updated: 2026-12-26
 - Overall posture: `active`
-- Current focus: release 0.1.7 and physical Switch validation of lossless video merging, audio playback, large-selection batching, progressive startup, bot onboarding, cached chat UX, and transfer progress
+- Current focus: release 0.2.0 and physical Switch validation of the upload queue, video duration badges, lossless video merging, audio playback, large-selection batching, progressive startup, bot onboarding, cached chat UX, and transfer progress
 - Highest-priority blocker: none for SD enumeration, networking, or Telegram photo/video delivery
 - Next operator decision needed: whether user-account TDLib login is acceptable for exhaustive Telegram chat enumeration
 - Related decisions: DEC-20260717-001

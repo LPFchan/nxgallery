@@ -12,7 +12,7 @@ endif
 
 TOPDIR ?= $(CURDIR)
 # Set before switch_rules, which otherwise defaults APP_VERSION to 1.0.0.
-APP_VERSION ?= 0.1.7
+APP_VERSION ?= 0.2.0
 include $(DEVKITPRO)/libnx/switch_rules
 
 TARGET      := nxgallery
