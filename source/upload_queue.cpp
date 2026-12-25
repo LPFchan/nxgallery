@@ -6,7 +6,9 @@
 
 namespace nxgallery {
 
-UploadQueue::~UploadQueue() {
+UploadQueue::~UploadQueue() { stop(); }
+
+void UploadQueue::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         stopping_ = true;
@@ -25,10 +27,11 @@ void UploadQueue::enqueue(ShareRequest request, Sender sender) {
     wake_worker();
 }
 
-void UploadQueue::retry(std::uint64_t id) {
+void UploadQueue::retry(std::uint64_t id, Sender sender) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (Job &job : jobs_) {
         if (job.id != id || job.state != UploadState::Failed) continue;
+        job.sender = std::move(sender);
         job.state = UploadState::Waiting;
         job.message.clear();
         wake_worker();

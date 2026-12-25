@@ -54,7 +54,9 @@ private:
     void toggle_video_playback();
     void open_chat_picker();
     void refresh_chats_from_ui();
+    UploadQueue::Sender share_sender() const;
     void enqueue_share(ShareRequest request);
+    void retry_selected_upload();
     void open_uploads();
     void poll_uploads();
     std::size_t selected_upload_index() const;
@@ -81,7 +83,7 @@ private:
     void advance_automation();
 
     GalleryController controller_;
-    // Queued uploads keep the bot they were addressed with alive across a token change.
+    // Queued uploads keep their bot alive across a token change; a retry uses the new one.
     std::shared_ptr<TelegramBot> bot_;
     std::string status_;
     pu::ui::Layout::Ref layout_;

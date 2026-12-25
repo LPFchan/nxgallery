@@ -427,7 +427,8 @@ BotResult send_share(TelegramBot &bot, const ShareRequest &request,
         [&](std::uint64_t current, std::uint64_t total) {
             // curl reports a zero total until it starts sending the body.
             if (total == 0) return progress(merge_total, merge_total * 2);
-            return progress(merge_total + current, merge_total + total);
+            // The body is slightly larger than the media, so scale it to the second half.
+            return progress(merge_total + merge_total * current / total, merge_total * 2);
         });
     (void)std::remove(kMergedVideoPath);
     return result;
@@ -1102,9 +1103,14 @@ private:
         return active == uploads_.end() ? nullptr : &*active;
     }
 
+    bool showing_upload_notice() const {
+        return uploads_.empty() ||
+            (!upload_notice_.empty() && active_upload() == nullptr);
+    }
+
     // One line on what the queue is doing, or how the last upload ended.
     std::string upload_summary() const {
-        if (uploads_.empty()) return clipped(upload_notice_, 48);
+        if (showing_upload_notice()) return clipped(upload_notice_, 48);
         std::string label;
         const auto append = [&label](const std::string &part) {
             label += (label.empty() ? " " : " · ") + part;
@@ -1132,7 +1138,7 @@ private:
                                std::int32_t text_y, pu::ui::Color color,
                                bool align_right, std::int32_t zone_y,
                                std::int32_t zone_height) {
-        const bool stopped = !uploads_.empty() && std::all_of(
+        const bool stopped = !showing_upload_notice() && std::all_of(
             uploads_.begin(), uploads_.end(), [](const UploadStatus &upload) {
                 return upload.state == UploadState::Failed;
             });
@@ -1706,6 +1712,7 @@ GalleryApplication::GalleryApplication(pu::ui::render::Renderer::Ref renderer,
 }
 
 GalleryApplication::~GalleryApplication() {
+    upload_queue_.stop();
     if (setup_server_) setup_server_->stop();
     update_cancel_requested_ = true;
     duration_cancel_requested_ = true;
@@ -1992,12 +1999,19 @@ void GalleryApplication::open_chat_picker() {
     controller_.handle(Action::Share);
 }
 
+UploadQueue::Sender GalleryApplication::share_sender() const {
+    return [bot = bot_](const ShareRequest &share, TelegramBot::TransferProgress progress) {
+        return send_share(*bot, share, std::move(progress));
+    };
+}
+
 void GalleryApplication::enqueue_share(ShareRequest request) {
     if (!bot_) return;
-    upload_queue_.enqueue(std::move(request),
-        [bot = bot_](const ShareRequest &share, TelegramBot::TransferProgress progress) {
-            return send_share(*bot, share, std::move(progress));
-        });
+    upload_queue_.enqueue(std::move(request), share_sender());
+}
+
+void GalleryApplication::retry_selected_upload() {
+    if (bot_) upload_queue_.retry(selected_upload_id_, share_sender());
 }
 
 void GalleryApplication::open_uploads() {
@@ -2380,7 +2394,7 @@ void GalleryApplication::on_touch(pu::ui::TouchPoint touch) {
         } else if (touch.HitsRegion(kPanelX + third, kFooterRuleY, third, footer_height)) {
             upload_queue_.remove(selected_upload_id_);
         } else if (touch.HitsRegion(kPanelX, kFooterRuleY, third, footer_height)) {
-            upload_queue_.retry(selected_upload_id_);
+            retry_selected_upload();
         } else {
             const std::size_t start = first_visible_row(selected_upload_index(),
                                                         kPanelVisibleRows);
@@ -2598,7 +2612,8 @@ void GalleryApplication::on_input(std::uint64_t down, std::uint64_t held,
             // A press that starts on a hint bar is always a tap: the bars are
             // button rows, and drift along them must not turn into a swipe.
             bool on_hint_bar = false;
-            if (controller_.screen() == Screen::Grid) {
+            if (controller_.screen() == Screen::Grid ||
+                controller_.screen() == Screen::Uploads) {
                 on_hint_bar = touch_start_y_ >= kFooterRuleY;
             } else if (controller_.screen() == Screen::Viewer) {
                 on_hint_bar = touch_start_y_ >= kHeight - kViewerBarHeight;
@@ -2687,7 +2702,7 @@ void GalleryApplication::on_input(std::uint64_t down, std::uint64_t held,
         } else if ((down & HidNpadButton_X) != 0) {
             upload_queue_.remove(selected_upload_id_);
         } else if ((down & HidNpadButton_A) != 0) {
-            upload_queue_.retry(selected_upload_id_);
+            retry_selected_upload();
         } else if ((direction_fire & HidNpadButton_AnyUp) != 0) {
             move_upload_selection(-1);
         } else if ((direction_fire & HidNpadButton_AnyDown) != 0) {

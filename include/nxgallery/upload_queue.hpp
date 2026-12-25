@@ -47,8 +47,10 @@ public:
     UploadQueue(const UploadQueue &) = delete;
     UploadQueue &operator=(const UploadQueue &) = delete;
 
+    // Aborts the active upload and ends the worker.
+    void stop();
     void enqueue(ShareRequest request, Sender sender);
-    void retry(std::uint64_t id);
+    void retry(std::uint64_t id, Sender sender);
     // Cancels the request if it is already sending.
     void remove(std::uint64_t id);
     std::vector<UploadStatus> snapshot() const;

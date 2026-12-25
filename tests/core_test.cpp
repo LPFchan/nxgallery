@@ -603,11 +603,19 @@ void upload_queue_flow() {
     assert(queue.take_notice() == std::string("Transfer cancelled"));
     assert(!queue.take_notice());
 
-    queue.retry(queued[0].id);
+    // A retry sends through the sender it is given, not the one that failed.
+    bool replaced = false;
+    queue.retry(queued[0].id, [&replaced, send = manual.sender()](
+            const nxgallery::ShareRequest &request,
+            nxgallery::TelegramBot::TransferProgress progress) {
+        replaced = true;
+        return send(request, std::move(progress));
+    });
     becomes({UploadState::Sending});
     manual.finish({true, "Sent"});
     becomes({});
     assert(queue.take_notice() == std::string("Sent to Family"));
+    assert(replaced);
     assert((manual.started == std::vector<std::size_t>{25, 2, 15}));
 
     // Destroying a busy queue must abort the transfer instead of waiting for it.
