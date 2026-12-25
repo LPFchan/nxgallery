@@ -1,16 +1,24 @@
 #include <nxgallery/album_index.hpp>
 #include <nxgallery/gallery_controller.hpp>
+#include <nxgallery/mp4_duration.hpp>
 #include <nxgallery/release_update.hpp>
 #include <nxgallery/telegram_batches.hpp>
 #include <nxgallery/telegram_config.hpp>
 #include <nxgallery/token_setup.hpp>
+#include <nxgallery/upload_queue.hpp>
 #include <nxgallery/video_merge.hpp>
 
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <fstream>
+#include <functional>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <utime.h>
 #include <unistd.h>
 
@@ -44,12 +52,15 @@ void controller_flow() {
     assert(request->media.front().kind == nxgallery::MediaKind::Video);
     assert(request->media.front().filename == "b.mp4");
     assert(request->chat.id == 1);
-    assert(controller.screen() == nxgallery::Screen::Sending);
-    controller.finish_share(true, "Sent");
-    assert(controller.screen() == nxgallery::Screen::Result);
-    assert(controller.share_succeeded());
+    assert(controller.screen() == nxgallery::Screen::Viewer);
+    controller.handle(nxgallery::Action::ShowUploads);
+    assert(controller.screen() == nxgallery::Screen::Uploads);
     controller.handle(nxgallery::Action::Back);
     assert(controller.screen() == nxgallery::Screen::Viewer);
+    controller.handle(nxgallery::Action::Back);
+    controller.handle(nxgallery::Action::ShowUploads);
+    controller.handle(nxgallery::Action::Back);
+    assert(controller.screen() == nxgallery::Screen::Grid);
 }
 
 void grid_multi_select_flow() {
@@ -67,8 +78,6 @@ void grid_multi_select_flow() {
     auto request = controller.handle(nxgallery::Action::Confirm);
     assert(request && request->media.size() == 1);
     assert(request->media.front().filename == "0");
-    controller.finish_share(true, "Sent");
-    controller.handle(nxgallery::Action::Confirm);
     assert(controller.screen() == nxgallery::Screen::Grid);
 
     controller.handle(nxgallery::Action::ToggleMultiSelect);
@@ -97,16 +106,6 @@ void grid_multi_select_flow() {
     for (std::size_t index = 0; index < request->media.size(); ++index) {
         assert(request->media[index].filename == std::to_string(24 - index));
     }
-    controller.finish_share(false, "Transfer cancelled");
-    controller.handle(nxgallery::Action::Confirm);
-    assert(controller.screen() == nxgallery::Screen::Grid);
-    assert(controller.multi_select_active());
-    assert(controller.selected_media_count() == 24);
-    controller.handle(nxgallery::Action::Share);
-    request = controller.handle(nxgallery::Action::Confirm);
-    assert(request && request->media.size() == 24);
-    controller.finish_share(true, "Sent album");
-    controller.handle(nxgallery::Action::Confirm);
     assert(controller.screen() == nxgallery::Screen::Grid);
     assert(!controller.multi_select_active());
     assert(controller.selected_media_count() == 0);
@@ -234,6 +233,7 @@ void telegram_batching_stops_on_failure() {
         });
     assert(!result.success);
     assert(result.message == "Some captures were sent; remaining transfer failed");
+    assert(result.delivered == 10);
     assert(group_calls == 2);
     assert(single_calls == 0);
 }
@@ -528,6 +528,132 @@ void form_decode_contract() {
     assert(nxgallery::form_field("token", "token").empty());
 }
 
+// A sender whose result the test decides while the queue is blocked on it.
+struct ManualSender {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<std::size_t> started;
+    std::optional<nxgallery::BotResult> result;
+
+    nxgallery::UploadQueue::Sender sender() {
+        return [this](const nxgallery::ShareRequest &request,
+                      nxgallery::TelegramBot::TransferProgress progress) {
+            std::unique_lock<std::mutex> lock(mutex);
+            started.push_back(request.media.size());
+            changed.notify_all();
+            while (!result) {
+                if (!progress(1, 4)) return nxgallery::BotResult{false, "Transfer cancelled"};
+                changed.wait_for(lock, std::chrono::milliseconds(1));
+            }
+            const nxgallery::BotResult finished = *result;
+            result.reset();
+            return finished;
+        };
+    }
+    void finish(nxgallery::BotResult value) {
+        std::lock_guard<std::mutex> lock(mutex);
+        result = std::move(value);
+        changed.notify_all();
+    }
+};
+
+void wait_until(const std::function<bool()> &ready) {
+    for (int attempt = 0; attempt < 5000; ++attempt) {
+        if (ready()) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    assert(!"upload queue did not reach the expected state");
+}
+
+void upload_queue_flow() {
+    using nxgallery::UploadState;
+    ManualSender manual;
+    nxgallery::UploadQueue queue;
+    const auto states = [&queue] {
+        std::vector<UploadState> values;
+        for (const auto &upload : queue.snapshot()) values.push_back(upload.state);
+        return values;
+    };
+    const auto becomes = [&](std::vector<UploadState> expected) {
+        wait_until([&] { return states() == expected; });
+    };
+
+    queue.enqueue({batching_media(25), {1, "Family", "group"}, false}, manual.sender());
+    queue.enqueue({batching_media(2), {2, "Friends", "group"}, false}, manual.sender());
+    queue.enqueue({batching_media(3), {3, "Work", "group"}, false}, manual.sender());
+    becomes({UploadState::Sending, UploadState::Waiting, UploadState::Waiting});
+    wait_until([&] { return queue.snapshot()[0].percent() == 25; });
+    const auto queued = queue.snapshot();
+    assert(queued[1].destination == "Friends" && queued[1].captures == 2);
+
+    // A failure keeps only what was not delivered and lets the next one start.
+    nxgallery::BotResult partial{false, "Offline"};
+    partial.delivered = 10;
+    manual.finish(partial);
+    becomes({UploadState::Failed, UploadState::Sending, UploadState::Waiting});
+    assert(queue.snapshot()[0].message == "Offline");
+    assert(queue.snapshot()[0].captures == 15);
+    assert(!queue.take_notice());
+
+    // Removing a waiting request drops it; removing the active one cancels it.
+    queue.remove(queued[2].id);
+    becomes({UploadState::Failed, UploadState::Sending});
+    queue.remove(queued[1].id);
+    becomes({UploadState::Failed});
+    assert(queue.take_notice() == std::string("Transfer cancelled"));
+    assert(!queue.take_notice());
+
+    queue.retry(queued[0].id);
+    becomes({UploadState::Sending});
+    manual.finish({true, "Sent"});
+    becomes({});
+    assert(queue.take_notice() == std::string("Sent to Family"));
+    assert((manual.started == std::vector<std::size_t>{25, 2, 15}));
+
+    // Destroying a busy queue must abort the transfer instead of waiting for it.
+    queue.enqueue({batching_media(1), {1, "Family", "group"}, false}, manual.sender());
+    becomes({UploadState::Sending});
+}
+
+std::string mp4_box(const std::string &type, const std::string &body) {
+    const std::uint32_t size = static_cast<std::uint32_t>(body.size() + 8);
+    std::string box;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        box.push_back(static_cast<char>((size >> shift) & 0xFFU));
+    }
+    return box + type + body;
+}
+
+std::uint64_t duration_of(const std::string &file) {
+    return nxgallery::mp4_duration_ms(
+        [&file](std::uint64_t offset, unsigned char *buffer, std::size_t size) {
+            if (offset > file.size() || size > file.size() - offset) return false;
+            for (std::size_t index = 0; index < size; ++index) {
+                buffer[index] = static_cast<unsigned char>(file[offset + index]);
+            }
+            return true;
+        }, file.size());
+}
+
+void mp4_duration_contract() {
+    using std::string;
+    // timescale 1000, duration 29970
+    const string scale("\x00\x00\x03\xe8", 4);
+    const string ticks("\x00\x00\x75\x12", 4);
+    const string version0 = mp4_box("mvhd", string(12, '\0') + scale + ticks);
+    const string version1 = mp4_box("mvhd", string(1, '\1') + string(19, '\0') +
+                                    scale + string(4, '\0') + ticks);
+    const string unknown = mp4_box("mvhd", string(12, '\0') + scale + string(4, '\xff'));
+    const string start = mp4_box("ftyp", "isom");
+    const string data = mp4_box("mdat", string(5000, 'x'));
+    assert(duration_of(start + data + mp4_box("moov", version0)) == 29970);
+    assert(duration_of(start + mp4_box("moov", mp4_box("free", "") + version1) + data) == 29970);
+    assert(duration_of(start + mp4_box("moov", unknown) + data) == 0);
+    assert(duration_of(start + data) == 0);
+    assert(duration_of((start + data + mp4_box("moov", version0)).substr(0, 5040)) == 0);
+    assert(duration_of("") == 0);
+}
+
 void release_version_contract() {
     assert(nxgallery::is_newer_release("0.1.0", "v0.1.1"));
     assert(nxgallery::is_newer_release("1.9.9", "2.0.0"));
@@ -548,6 +674,8 @@ int main() {
     telegram_batching_uses_singleton_remainder();
     telegram_batching_splits_by_request_size();
     telegram_batching_stops_on_cancellation();
+    upload_queue_flow();
+    mp4_duration_contract();
     grid_boundaries();
     config_contract();
     serialize_contract();

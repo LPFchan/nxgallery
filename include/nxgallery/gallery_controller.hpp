@@ -3,16 +3,17 @@
 #include <nxgallery/model.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace nxgallery {
 
-enum class Screen { Grid, Viewer, ChatPicker, Sending, Result };
+enum class Screen { Grid, Viewer, ChatPicker, Uploads };
 enum class Action {
     Left, Right, Up, Down, Confirm, Back, Share, Refresh, ToggleMultiSelect,
-    ToggleVideoMerge
+    ToggleVideoMerge, ShowUploads
 };
 
 struct ShareRequest {
@@ -28,10 +29,10 @@ public:
 
     void set_media(std::vector<MediaItem> media);
     void set_chats(std::vector<TelegramChat> chats);
+    void set_media_duration(std::size_t index, std::uint64_t duration_ms);
     void select_media(std::size_t index);
     void select_chat(std::size_t index);
     std::optional<ShareRequest> handle(Action action);
-    void finish_share(bool success, std::string message);
 
     Screen screen() const noexcept { return screen_; }
     const std::vector<MediaItem> &media() const noexcept { return media_; }
@@ -42,13 +43,12 @@ public:
     bool multi_select_active() const noexcept { return multi_select_active_; }
     bool video_merge_available() const;
     bool video_merge_enabled() const noexcept { return video_merge_enabled_; }
-    Screen share_origin() const noexcept { return share_origin_; }
+    // The screen a chat picker or upload list was opened from.
+    Screen dialog_origin() const noexcept { return dialog_origin_; }
     bool is_media_selected(std::size_t index) const noexcept;
     std::size_t selected_media_count() const noexcept {
         return selected_media_indices_.size();
     }
-    const std::string &result_message() const noexcept { return result_message_; }
-    bool share_succeeded() const noexcept { return share_succeeded_; }
 
 private:
     void move_grid(Action action);
@@ -62,9 +62,7 @@ private:
     std::size_t media_index_{};
     std::size_t chat_index_{};
     std::vector<std::size_t> selected_media_indices_;
-    Screen share_origin_{Screen::Viewer};
-    std::string result_message_;
-    bool share_succeeded_{};
+    Screen dialog_origin_{Screen::Viewer};
     bool multi_select_active_{};
     bool video_merge_enabled_{};
 };

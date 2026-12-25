@@ -5,6 +5,7 @@
 #include <nxgallery/release_update.hpp>
 #include <nxgallery/telegram_bot.hpp>
 #include <nxgallery/token_setup.hpp>
+#include <nxgallery/upload_queue.hpp>
 #include <nxgallery/video_player.hpp>
 
 #include <pu/Plutonium>
@@ -17,6 +18,8 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace nxgallery {
 
@@ -51,8 +54,11 @@ private:
     void toggle_video_playback();
     void open_chat_picker();
     void refresh_chats_from_ui();
-    void start_share(ShareRequest request);
-    void poll_share_worker();
+    void enqueue_share(ShareRequest request);
+    void open_uploads();
+    void poll_uploads();
+    std::size_t selected_upload_index() const;
+    void move_upload_selection(std::int32_t step);
     void start_chat_refresh();
     void poll_chat_refresh();
     void open_token_setup(bool fullscreen = false);
@@ -61,6 +67,8 @@ private:
     void apply_setup_token();
     void start_album_scan();
     void poll_album_scan();
+    void start_duration_scan();
+    void poll_duration_scan();
     void start_release_check();
     void start_release_install();
     void poll_release_update();
@@ -73,29 +81,32 @@ private:
     void advance_automation();
 
     GalleryController controller_;
-    std::unique_ptr<TelegramBot> bot_;
+    // Queued uploads keep the bot they were addressed with alive across a token change.
+    std::shared_ptr<TelegramBot> bot_;
     std::string status_;
     pu::ui::Layout::Ref layout_;
     std::shared_ptr<GalleryElement> element_;
     std::unique_ptr<VideoPlayer> video_player_;
-    std::thread share_worker_;
+    UploadQueue upload_queue_;
+    std::vector<UploadStatus> uploads_;
+    std::uint64_t selected_upload_id_{};
+    std::string upload_notice_;
+    std::uint32_t upload_notice_frames_{};
     std::thread chat_refresh_worker_;
     std::thread album_worker_;
+    std::thread duration_worker_;
     std::thread update_worker_;
-    std::mutex share_mutex_;
     std::mutex chat_refresh_mutex_;
     std::mutex album_mutex_;
+    std::mutex duration_mutex_;
     std::mutex update_mutex_;
-    std::optional<BotResult> share_result_;
     std::optional<BotResult> chat_refresh_result_;
     std::optional<AlbumScanResult> album_result_;
     std::optional<UpdateResult> update_result_;
     std::optional<UpdateResult> available_update_;
     std::vector<TelegramChat> refreshed_chats_;
-    std::atomic<std::uint64_t> transfer_current_{};
-    std::atomic<std::uint64_t> transfer_total_{};
-    std::atomic<bool> transfer_cancel_requested_{};
-    std::atomic<bool> video_merge_preparing_{};
+    std::vector<std::pair<std::size_t, std::uint64_t>> durations_;
+    std::atomic<bool> duration_cancel_requested_{};
     std::atomic<bool> update_cancel_requested_{};
     std::atomic<std::uint64_t> update_current_{};
     std::atomic<std::uint64_t> update_total_{};

@@ -24,7 +24,9 @@ play captured videos, and share selected media to Telegram.
   with a 48 MiB output ceiling for the public Telegram Bot API.
 - Local-network QR onboarding, manual bot configuration, and cached Telegram
   destinations.
-- Whole-selection transfer progress with cancellation.
+- Background upload queue: keep browsing, playing and sharing while earlier
+  selections send, then cancel or retry each one from the Uploads list.
+- Video durations on grid thumbnails.
 - Explicit in-app updates to newer stable releases, with SHA-256 and NRO
   validation before installation.
 
@@ -70,7 +72,7 @@ configuration file so it always appears.
 | Grid | D-pad or left stick navigates; A opens; X shares; Y groups by date; Plus starts or finishes multi-select. In multi-select, A marks captures. | Drag to scroll, tap a capture to open it, or tap the visible View, Share, Group, Select, and Update actions. |
 | Viewer | D-pad or left stick changes capture; A plays or pauses video; hold the right stick left or right to preview an accelerated scrub, then release to seek; X shares; B returns. | Swipe horizontally to browse, tap the video to play or pause, or use the visible actions. |
 | Chat picker | Up/down selects; X toggles lossless video merging when the selection is eligible; A sends; Y refreshes destinations; Plus opens Bot Setup; B closes the picker. | Tap a destination, then use Back, Merge, Refresh, or Send. |
-| Sending | B requests cancellation. | Tap Cancel. |
+| Uploads | R slides the panel in from the grid or viewer while anything is queued. Up/down selects; X cancels or removes; A retries a failed upload; B closes. | Tap the upload status to open the list, tap an upload to select it, then use Retry, Cancel, or Close. Tapping outside the panel or swiping right also closes it. |
 
 ## Updates
 

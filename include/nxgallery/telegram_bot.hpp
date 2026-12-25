@@ -3,6 +3,7 @@
 #include <nxgallery/model.hpp>
 #include <nxgallery/telegram_config.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -13,6 +14,8 @@ namespace nxgallery {
 struct BotResult {
     bool success{};
     std::string message;
+    // Captures already delivered when a multi-batch transfer stops early.
+    std::size_t delivered{};
 };
 
 class TelegramBot {

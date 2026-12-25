@@ -13,6 +13,7 @@ struct MediaItem {
     MediaKind kind{MediaKind::Photo};
     std::int64_t modified_time{};
     std::uint64_t size{};
+    std::uint64_t duration_ms{};
 };
 
 struct TelegramChat {
