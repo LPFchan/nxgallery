@@ -755,7 +755,7 @@ constexpr LocaleTable make_zh_hans_table() {
     t[k(TextKey::GridLoadingTitle)] = "正在加载相册...";
     t[k(TextKey::GridLoadingSubtitle)] = "内容就绪后将陆续显示。";
     t[k(TextKey::GridEmptyTitle)] = "没有截图或视频。";
-    t[k(TextKey::GridEmptySubtitle)] = "使用拍立得按钮拍摄的截图和视频会显示在这里。";
+    t[k(TextKey::GridEmptySubtitle)] = "使用拍摄按钮拍摄的截图和视频会显示在这里。";
     t[k(TextKey::DateUnknown)] = "未知日期";
     t[k(TextKey::HintUpdate)] = "更新";
     t[k(TextKey::HintSelect)] = "选择";
@@ -1004,7 +1004,7 @@ constexpr LocaleTable make_zh_hant_table() {
     t[k(TextKey::GridLoadingTitle)] = "正在載入相簿...";
     t[k(TextKey::GridLoadingSubtitle)] = "內容就緒後將陸續顯示。";
     t[k(TextKey::GridEmptyTitle)] = "沒有畫面照片或影片。";
-    t[k(TextKey::GridEmptySubtitle)] = "使用拍立得按鈕拍攝的畫面照片與影片會顯示在這裡。";
+    t[k(TextKey::GridEmptySubtitle)] = "使用拍攝按鈕拍攝的畫面照片與影片會顯示在這裡。";
     t[k(TextKey::DateUnknown)] = "未知日期";
     t[k(TextKey::HintUpdate)] = "更新";
     t[k(TextKey::HintSelect)] = "選擇";

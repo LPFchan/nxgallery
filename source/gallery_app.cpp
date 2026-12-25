@@ -781,8 +781,8 @@ private:
                                   render_alpha_, {}, {}, {}, {}, {}));
     }
 
-    // Picks the largest registered font size (<= preferred_size) whose rendered
-    // width fits within max_width, falling back to min_size.
+    // Picks the largest registered font size (<= preferred_size) whose measured
+    // width fits within max_width, then rasterizes only that single size.
     pu::sdl2::Texture text_texture_fit(const std::string &value,
                                        std::int32_t preferred_size,
                                        std::int32_t min_size,
@@ -791,19 +791,16 @@ private:
                                        std::int32_t &chosen_size) {
         static constexpr std::array<std::int32_t, 13> kFontSizes{
             48, 34, 32, 29, 25, 24, 23, 22, 20, 19, 18, 17, 16};
-        pu::sdl2::Texture last = nullptr;
         chosen_size = preferred_size;
         for (const std::int32_t size : kFontSizes) {
             if (size > preferred_size || size < min_size) continue;
-            pu::sdl2::Texture candidate = text_texture(value, size, color);
-            if (candidate == nullptr) continue;
-            last = candidate;
             chosen_size = size;
-            if (pu::ui::render::GetTextureWidth(candidate) <= max_width) {
-                return candidate;
-            }
+            const std::int32_t width = pu::ui::render::GetTextWidth(
+                pu::ui::MakeDefaultFontName(static_cast<std::uint32_t>(size)),
+                value);
+            if (width <= max_width) break;
         }
-        return last;
+        return text_texture(value, chosen_size, color);
     }
 
     void text_fit(pu::ui::render::Renderer::Ref &drawer, const std::string &value,
@@ -1723,8 +1720,8 @@ private:
                     kDialogHeight, kDialogButtonY + rise);
         text_center(drawer, std::string(tr(TextKey::UpdateNoticeTitle)), 29, kInk,
                     kWidth / 2, 252 + rise);
-        text_center(drawer, clipped(update_notice_, 62), 20, kInk,
-                    kWidth / 2, 322 + rise);
+        text_center_fit(drawer, clipped(update_notice_, 76), 20, 16,
+                        kDialogWidth - 48, kInk, kWidth / 2, 322 + rise);
         text_center(drawer, std::string(tr(TextKey::ButtonOk)), 24, kDialogAction,
                     kWidth / 2, kDialogButtonY + 20 + rise);
     }
