@@ -1,6 +1,7 @@
 #include <nxgallery/telegram_bot.hpp>
 #include <nxgallery/https_trust.hpp>
 #include <nxgallery/horizon_album.hpp>
+#include <nxgallery/i18n.hpp>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -69,7 +70,7 @@ std::string api_url(const TelegramConfig &config, const char *method) {
 
 bool configure_curl(CURL *curl, const TelegramConfig &config, const char *method,
                     ResponseBody &body, std::string &error) {
-    if (curl == nullptr) { error = "Could not create Telegram request"; return false; }
+    if (curl == nullptr) { error = std::string(tr(TextKey::TelegramCreateRequestFailed)); return false; }
     const std::string url = api_url(config, method);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "NX-Gallery/0.1");
@@ -165,19 +166,19 @@ bool json_string(json_object *object, const char *key, std::string &value, std::
 
 bool api_result(const std::string &bytes, JsonOwner &root, json_object *&result, std::string &error) {
     root = parse_json(bytes);
-    if (!root || json_object_get_type(root.get()) != json_type_object) { error = "Telegram returned invalid JSON"; return false; }
+    if (!root || json_object_get_type(root.get()) != json_type_object) { error = std::string(tr(TextKey::TelegramInvalidJson)); return false; }
     json_object *ok = nullptr;
     if (!json_object_object_get_ex(root.get(), "ok", &ok) || json_object_get_type(ok) != json_type_boolean) {
-        error = "Telegram returned an invalid response";
+        error = std::string(tr(TextKey::TelegramInvalidResponse));
         return false;
     }
     if (!json_object_get_boolean(ok)) {
         std::string description;
-        error = json_string(root.get(), "description", description) ? description : "Telegram Bot API rejected the request";
+        error = json_string(root.get(), "description", description) ? description : std::string(tr(TextKey::TelegramRejectedRequest));
         return false;
     }
     if (!json_object_object_get_ex(root.get(), "result", &result) || result == nullptr) {
-        error = "Telegram response omitted its result";
+        error = std::string(tr(TextKey::TelegramOmittedResult));
         return false;
     }
     return true;
@@ -196,12 +197,12 @@ bool perform_form(const TelegramConfig &config, const char *method, const std::s
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
     curl_easy_cleanup(curl);
     if (code != CURLE_OK || body.overflow) {
-        error = body.overflow ? "Telegram response exceeded its size limit" :
-            "Telegram HTTPS request failed: " + std::string(curl_easy_strerror(code));
+        error = body.overflow ? std::string(tr(TextKey::TelegramResponseTooLarge)) :
+            tr_fmt(TextKey::TelegramHttpsFailedDetail, curl_easy_strerror(code));
         return false;
     }
     if (response_code < 200 || response_code >= 300) {
-        error = "Telegram HTTPS returned status " + std::to_string(response_code);
+        error = tr_fmt(TextKey::TelegramHttpsStatus, std::to_string(response_code));
         return false;
     }
     bytes = std::move(body.bytes);
@@ -225,7 +226,7 @@ std::string chat_title(json_object *chat, std::int64_t id) {
     (void)json_string(chat, "last_name", last, 64);
     if (!first.empty() || !last.empty()) return first + (first.empty() || last.empty() ? "" : " ") + last;
     if (json_string(chat, "username", value, 64)) return "@" + value;
-    return "Chat " + std::to_string(id);
+    return tr_fmt(TextKey::TelegramDefaultChatTitle, std::to_string(id));
 }
 
 bool parse_chat(json_object *chat, TelegramChat &result) {
@@ -338,7 +339,7 @@ BotResult TelegramBot::refresh_chats(std::vector<TelegramChat> &chats) noexcept 
             }
         }
         CURL *encoder = curl_easy_init();
-        if (encoder == nullptr) { chats = cached_chats_; return {!chats.empty(), "Could not prepare chat discovery"}; }
+        if (encoder == nullptr) { chats = cached_chats_; return {!chats.empty(), std::string(tr(TextKey::ChatDiscoveryPrepareFailed))}; }
         const std::string updates = "limit=100&timeout=0&offset=" + std::to_string(next_update_offset_) +
             "&allowed_updates=" + escape(encoder, "[\"message\",\"edited_message\",\"channel_post\",\"edited_channel_post\",\"my_chat_member\"]");
         curl_easy_cleanup(encoder);
@@ -346,13 +347,13 @@ BotResult TelegramBot::refresh_chats(std::vector<TelegramChat> &chats) noexcept 
         std::string error;
         if (!perform_form(config_, "getUpdates", updates, bytes, error)) {
             chats = cached_chats_;
-            return {!chats.empty(), chats.empty() ? error : "Using cached chats; " + error};
+            return {!chats.empty(), chats.empty() ? error : tr_fmt(TextKey::ChatUsingCachedDetail, error)};
         }
         JsonOwner root(nullptr, json_object_put);
         json_object *result = nullptr;
         if (!api_result(bytes, root, result, error) || json_object_get_type(result) != json_type_array) {
             chats = cached_chats_;
-            return {!chats.empty(), chats.empty() ? error : "Using cached chats; " + error};
+            return {!chats.empty(), chats.empty() ? error : tr_fmt(TextKey::ChatUsingCachedDetail, error)};
         }
         const std::size_t count = json_object_array_length(result);
         for (std::size_t index = 0; index < count; ++index) {
@@ -376,14 +377,16 @@ BotResult TelegramBot::refresh_chats(std::vector<TelegramChat> &chats) noexcept 
         std::printf("NXGALLERY_DIAGNOSTIC event=chat_refresh updates=%zu metadata=%zu destinations=%zu\n",
                     count, metadata_refreshed, chats.size());
         if (!save_state(next_update_offset_, cached_chats_)) {
-            return {!chats.empty(), chats.empty()
-                ? "Could not save discovered chats"
-                : "Chats refreshed; could not save cache"};
+            return {!chats.empty(), std::string(tr(chats.empty()
+                ? TextKey::ChatSaveFailed
+                : TextKey::ChatRefreshedCacheSaveFailed))};
         }
-        return {true, count == 0 ? std::string{} : "Chat destinations refreshed"};
+        return {true, count == 0 ? std::string{} : std::string(tr(TextKey::ChatRefreshed))};
     } catch (...) {
         chats = cached_chats_;
-        return {!chats.empty(), chats.empty() ? "Chat discovery failed" : "Using cached chats"};
+        return {!chats.empty(), std::string(tr(chats.empty()
+            ? TextKey::ChatDiscoveryFailed
+            : TextKey::ChatUsingCached))};
     }
 }
 
@@ -396,14 +399,14 @@ BotResult TelegramBot::send_media(const MediaItem &media, const TelegramChat &ch
             return {false, materialize_error};
         }
         struct stat status {};
-        if (chat.id == 0 || stat(media_path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) return {false, "Selected capture is unavailable"};
+        if (chat.id == 0 || stat(media_path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) return {false, std::string(tr(TextKey::CaptureUnavailable))};
         const std::uint64_t size = status.st_size < 0 ? 0U : static_cast<std::uint64_t>(status.st_size);
         const std::uint64_t limit = media.kind == MediaKind::Photo ? kMaximumPhotoBytes : kMaximumVideoBytes;
-        if (size == 0 || size > limit) return {false, media.kind == MediaKind::Photo ? "Photo exceeds the Bot API 10 MB limit" : "Video exceeds the Bot API 50 MB limit"};
+        if (size == 0 || size > limit) return {false, std::string(tr(media.kind == MediaKind::Photo ? TextKey::PhotoTooLarge : TextKey::VideoTooLarge))};
         const int duration = media.kind == MediaKind::Video
             ? video_duration_seconds(media_path) : 0;
         if (media.kind == MediaKind::Video && duration <= 0) {
-            return {false, "Could not read video duration"};
+            return {false, std::string(tr(TextKey::VideoDurationReadFailed))};
         }
         std::string thumbnail_path;
         const bool has_thumbnail = validated_video_thumbnail(media, thumbnail_path);
@@ -413,7 +416,7 @@ BotResult TelegramBot::send_media(const MediaItem &media, const TelegramChat &ch
         const char *method = media.kind == MediaKind::Photo ? "sendPhoto" : "sendVideo";
         if (!configure_curl(curl, config_, method, body, error)) return {false, error};
         curl_mime *mime = curl_mime_init(curl);
-        if (mime == nullptr) { curl_easy_cleanup(curl); return {false, "Could not prepare media upload"}; }
+        if (mime == nullptr) { curl_easy_cleanup(curl); return {false, std::string(tr(TextKey::MediaUploadPrepareFailed))}; }
         curl_mimepart *part = curl_mime_addpart(mime);
         curl_mime_name(part, "chat_id");
         const std::string chat_id = std::to_string(chat.id);
@@ -452,22 +455,22 @@ BotResult TelegramBot::send_media(const MediaItem &media, const TelegramChat &ch
         curl_mime_free(mime);
         curl_easy_cleanup(curl);
         if (code == CURLE_ABORTED_BY_CALLBACK) {
-            return {false, "Transfer cancelled"};
+            return {false, std::string(tr(TextKey::TransferCancelled))};
         }
         if (code != CURLE_OK || body.overflow) {
-            return {false, body.overflow ? "Telegram response exceeded its size limit" :
-                "Telegram upload failed: " + std::string(curl_easy_strerror(code))};
+            return {false, body.overflow ? std::string(tr(TextKey::TelegramResponseTooLarge)) :
+                tr_fmt(TextKey::UploadFailedDetail, curl_easy_strerror(code))};
         }
         if (response_code == 413) {
-            return {false, "Telegram rejected an oversized upload request"};
+            return {false, std::string(tr(TextKey::UploadOversizedRejected))};
         }
         JsonOwner root(nullptr, json_object_put);
         json_object *result = nullptr;
         if (!api_result(body.bytes, root, result, error)) {
-            return {false, error.empty() ? "Telegram rejected the upload" : error};
+            return {false, error.empty() ? std::string(tr(TextKey::UploadRejected)) : error};
         }
         if (response_code < 200 || response_code >= 300) {
-            return {false, "Telegram HTTPS returned status " + std::to_string(response_code)};
+            return {false, tr_fmt(TextKey::TelegramHttpsStatus, std::to_string(response_code))};
         }
         if (media.kind == MediaKind::Video && result != nullptr) {
             json_object *video_object = nullptr;
@@ -482,9 +485,9 @@ BotResult TelegramBot::send_media(const MediaItem &media, const TelegramChat &ch
                             json_object_get_int(height_object));
             }
         }
-        return {true, "Sent to " + chat.title};
+        return {true, tr_fmt(TextKey::UploadSentTo, chat.title)};
     } catch (...) {
-        return {false, "Telegram upload failed"};
+        return {false, std::string(tr(TextKey::UploadFailed))};
     }
 }
 
@@ -494,9 +497,9 @@ BotResult TelegramBot::send_media_group(const std::vector<MediaItem> &media,
     try {
         if (media.size() == 1) return send_media(media.front(), chat, std::move(progress));
         if (media.size() < 2 || media.size() > kMaximumMediaGroupItems) {
-            return {false, "Telegram albums require 2 to 10 captures"};
+            return {false, std::string(tr(TextKey::AlbumGroupCountInvalid))};
         }
-        if (chat.id == 0) return {false, "Telegram destination is unavailable"};
+        if (chat.id == 0) return {false, std::string(tr(TextKey::TelegramDestinationUnavailable))};
 
         std::vector<std::string> paths;
         paths.reserve(media.size());
@@ -511,21 +514,21 @@ BotResult TelegramBot::send_media_group(const std::vector<MediaItem> &media,
             }
             struct stat status {};
             if (stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode)) {
-                return {false, "A selected capture is unavailable"};
+                return {false, std::string(tr(TextKey::SelectedCaptureItemUnavailable))};
             }
             const std::uint64_t size = status.st_size < 0
                 ? 0U : static_cast<std::uint64_t>(status.st_size);
             const std::uint64_t limit = item.kind == MediaKind::Photo
                 ? kMaximumPhotoBytes : kMaximumVideoBytes;
             if (size == 0 || size > limit) {
-                return {false, item.kind == MediaKind::Photo
-                    ? "A photo exceeds the Bot API 10 MB limit"
-                    : "A video exceeds the Bot API 50 MB limit"};
+                return {false, std::string(tr(item.kind == MediaKind::Photo
+                    ? TextKey::SelectedPhotoTooLarge
+                    : TextKey::SelectedVideoTooLarge))};
             }
             if (item.kind == MediaKind::Video) {
                 durations[index] = video_duration_seconds(path);
                 if (durations[index] <= 0) {
-                    return {false, "Could not read a video duration"};
+                    return {false, std::string(tr(TextKey::SelectedVideoDurationReadFailed))};
                 }
             }
             paths.push_back(std::move(path));
@@ -544,7 +547,7 @@ BotResult TelegramBot::send_media_group(const std::vector<MediaItem> &media,
         curl_mime *mime = curl_mime_init(curl);
         if (mime == nullptr) {
             curl_easy_cleanup(curl);
-            return {false, "Could not prepare Telegram album"};
+            return {false, std::string(tr(TextKey::TelegramAlbumPrepareFailed))};
         }
 
         curl_mimepart *part = curl_mime_addpart(mime);
@@ -556,14 +559,14 @@ BotResult TelegramBot::send_media_group(const std::vector<MediaItem> &media,
         if (!album) {
             curl_mime_free(mime);
             curl_easy_cleanup(curl);
-            return {false, "Could not describe Telegram album"};
+            return {false, std::string(tr(TextKey::TelegramAlbumDescribeFailed))};
         }
         for (std::size_t index = 0; index < media.size(); ++index) {
             json_object *entry = json_object_new_object();
             if (entry == nullptr) {
                 curl_mime_free(mime);
                 curl_easy_cleanup(curl);
-                return {false, "Could not describe Telegram album"};
+                return {false, std::string(tr(TextKey::TelegramAlbumDescribeFailed))};
             }
             const bool video = media[index].kind == MediaKind::Video;
             const std::string attachment = "attach://media" + std::to_string(index);
@@ -591,7 +594,7 @@ BotResult TelegramBot::send_media_group(const std::vector<MediaItem> &media,
         if (serialized == nullptr) {
             curl_mime_free(mime);
             curl_easy_cleanup(curl);
-            return {false, "Could not describe Telegram album"};
+            return {false, std::string(tr(TextKey::TelegramAlbumDescribeFailed))};
         }
         part = curl_mime_addpart(mime);
         curl_mime_name(part, "media");
@@ -625,33 +628,33 @@ BotResult TelegramBot::send_media_group(const std::vector<MediaItem> &media,
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
         curl_mime_free(mime);
         curl_easy_cleanup(curl);
-        if (code == CURLE_ABORTED_BY_CALLBACK) return {false, "Transfer cancelled"};
+        if (code == CURLE_ABORTED_BY_CALLBACK) return {false, std::string(tr(TextKey::TransferCancelled))};
         if (code != CURLE_OK || body.overflow) {
-            return {false, body.overflow ? "Telegram response exceeded its size limit" :
-                "Telegram album upload failed: " + std::string(curl_easy_strerror(code))};
+            return {false, body.overflow ? std::string(tr(TextKey::TelegramResponseTooLarge)) :
+                tr_fmt(TextKey::TelegramAlbumUploadFailedDetail, curl_easy_strerror(code))};
         }
         if (response_code == 413) {
-            return {false, "Telegram rejected an oversized upload request"};
+            return {false, std::string(tr(TextKey::UploadOversizedRejected))};
         }
         JsonOwner root(nullptr, json_object_put);
         json_object *result = nullptr;
         if (!api_result(body.bytes, root, result, error)) {
-            return {false, error.empty() ? "Telegram rejected the album" : error};
+            return {false, error.empty() ? std::string(tr(TextKey::TelegramAlbumRejected)) : error};
         }
         if (response_code < 200 || response_code >= 300) {
-            return {false, "Telegram HTTPS returned status " +
-                std::to_string(response_code)};
+            return {false, tr_fmt(TextKey::TelegramHttpsStatus,
+                std::to_string(response_code))};
         }
         if (json_object_get_type(result) != json_type_array ||
             json_object_array_length(result) != media.size()) {
-            return {false, "Telegram returned an incomplete album response"};
+            return {false, std::string(tr(TextKey::TelegramAlbumIncompleteResponse))};
         }
         std::printf("NXGALLERY_DIAGNOSTIC event=telegram_media_group items=%zu\n",
                     media.size());
-        return {true, "Sent " + std::to_string(media.size()) + " captures to " +
-            chat.title};
+        return {true, tr_fmt(TextKey::TelegramAlbumSentCountTo,
+            std::to_string(media.size()), chat.title)};
     } catch (...) {
-        return {false, "Telegram album upload failed"};
+        return {false, std::string(tr(TextKey::TelegramAlbumUploadFailed))};
     }
 }
 

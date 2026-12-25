@@ -1,4 +1,5 @@
 #include <nxgallery/telegram_batches.hpp>
+#include <nxgallery/i18n.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -22,8 +23,8 @@ BotResult send_telegram_batches_impl(
     TelegramBot::TransferProgress progress,
     const TelegramSingleSender &send_single,
     const TelegramGroupSender &send_group) {
-    if (media.empty()) return {false, "No captures selected"};
-    if (!send_single || !send_group) return {false, "Telegram is unavailable"};
+    if (media.empty()) return {false, std::string(tr(TextKey::BatchNoCapturesSelected))};
+    if (!send_single || !send_group) return {false, std::string(tr(TextKey::TelegramUnavailable))};
 
     const std::uint64_t full_total = media_bytes(media, 0, media.size());
     std::uint64_t completed_bytes = 0;
@@ -40,7 +41,7 @@ BotResult send_telegram_batches_impl(
         return true;
     };
 
-    if (!report(0)) return {false, "Transfer cancelled"};
+    if (!report(0)) return {false, std::string(tr(TextKey::TransferCancelled))};
 
     for (std::size_t begin = 0; begin < media.size();) {
         std::size_t end = begin;
@@ -79,22 +80,22 @@ BotResult send_telegram_batches_impl(
         }
         if (!result.success) {
             if (completed_batches == 0) return result;
-            return {false, cancelled
-                ? "Some captures were sent before transfer was cancelled"
-                : "Some captures were sent; remaining transfer failed", begin};
+            return {false, std::string(tr(cancelled
+                ? TextKey::BatchPartialCancelled
+                : TextKey::BatchPartialFailed)), begin};
         }
 
         completed_bytes += batch_bytes;
         ++completed_batches;
         if (!report(completed_bytes)) {
-            return {false, "Some captures were sent before transfer was cancelled", end};
+            return {false, std::string(tr(TextKey::BatchPartialCancelled)), end};
         }
         begin = end;
     }
 
     return {true, media.size() == 1
-        ? "Capture sent"
-        : std::to_string(media.size()) + " captures sent"};
+        ? std::string(tr(TextKey::BatchSingleSent))
+        : tr_fmt(TextKey::BatchManySent, std::to_string(media.size()))};
 }
 
 }  // namespace
@@ -108,7 +109,7 @@ BotResult send_telegram_batches(
         return send_telegram_batches_impl(media, std::move(progress), send_single,
                                           send_group);
     } catch (...) {
-        return {false, "Telegram upload failed"};
+        return {false, std::string(tr(TextKey::UploadFailed))};
     }
 }
 

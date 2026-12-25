@@ -1,5 +1,6 @@
 #include <nxgallery/album_index.hpp>
 #include <nxgallery/gallery_controller.hpp>
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/mp4_duration.hpp>
 #include <nxgallery/release_update.hpp>
 #include <nxgallery/telegram_batches.hpp>
@@ -671,6 +672,139 @@ void release_version_contract() {
     assert(!nxgallery::is_newer_release("development", "1.0.0"));
 }
 
+bool valid_utf8(std::string_view text) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80U) {
+            ++i;
+        } else if ((c & 0xE0U) == 0xC0U) {
+            if (i + 1 >= text.size() || (static_cast<unsigned char>(text[i + 1]) & 0xC0U) != 0x80U) return false;
+            i += 2;
+        } else if ((c & 0xF0U) == 0xE0U) {
+            if (i + 2 >= text.size() ||
+                (static_cast<unsigned char>(text[i + 1]) & 0xC0U) != 0x80U ||
+                (static_cast<unsigned char>(text[i + 2]) & 0xC0U) != 0x80U) return false;
+            i += 3;
+        } else if ((c & 0xF8U) == 0xF0U) {
+            if (i + 3 >= text.size() ||
+                (static_cast<unsigned char>(text[i + 1]) & 0xC0U) != 0x80U ||
+                (static_cast<unsigned char>(text[i + 2]) & 0xC0U) != 0x80U ||
+                (static_cast<unsigned char>(text[i + 3]) & 0xC0U) != 0x80U) return false;
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+void i18n_contract() {
+    using nxgallery::Locale;
+    using nxgallery::TextKey;
+
+    struct ScopedLocale {
+        Locale previous{nxgallery::active_locale()};
+        explicit ScopedLocale(Locale next) { nxgallery::set_active_locale(next); }
+        ~ScopedLocale() { nxgallery::set_active_locale(previous); }
+    };
+
+    // Horizon SetLanguage 0..17 mapping + out-of-range fallback.
+    assert(nxgallery::locale_from_horizon_language(0) == Locale::Ja);
+    assert(nxgallery::locale_from_horizon_language(1) == Locale::En);
+    assert(nxgallery::locale_from_horizon_language(2) == Locale::Fr);
+    assert(nxgallery::locale_from_horizon_language(3) == Locale::De);
+    assert(nxgallery::locale_from_horizon_language(4) == Locale::It);
+    assert(nxgallery::locale_from_horizon_language(5) == Locale::Es);
+    assert(nxgallery::locale_from_horizon_language(6) == Locale::ZhHans);
+    assert(nxgallery::locale_from_horizon_language(7) == Locale::Ko);
+    assert(nxgallery::locale_from_horizon_language(8) == Locale::Nl);
+    assert(nxgallery::locale_from_horizon_language(9) == Locale::PtPt);
+    assert(nxgallery::locale_from_horizon_language(10) == Locale::Ru);
+    assert(nxgallery::locale_from_horizon_language(11) == Locale::ZhHant);
+    assert(nxgallery::locale_from_horizon_language(12) == Locale::En);
+    assert(nxgallery::locale_from_horizon_language(13) == Locale::Fr);
+    assert(nxgallery::locale_from_horizon_language(14) == Locale::Es);
+    assert(nxgallery::locale_from_horizon_language(15) == Locale::ZhHans);
+    assert(nxgallery::locale_from_horizon_language(16) == Locale::ZhHant);
+    assert(nxgallery::locale_from_horizon_language(17) == Locale::PtBr);
+    assert(nxgallery::locale_from_horizon_language(-1) == Locale::En);
+    assert(nxgallery::locale_from_horizon_language(99) == Locale::En);
+
+    // Every (TextKey, Locale) entry must be non-empty, valid UTF-8, and match English placeholders.
+    for (std::size_t key_i = 0; key_i < nxgallery::kTextKeyCount; ++key_i) {
+        const auto key = static_cast<TextKey>(key_i);
+        const std::string_view en = nxgallery::tr(key, Locale::En);
+        assert(!en.empty() && valid_utf8(en));
+        const bool has0 = en.find("{0}") != std::string_view::npos;
+        const bool has1 = en.find("{1}") != std::string_view::npos;
+        for (std::size_t loc_i = 0; loc_i < nxgallery::kLocaleCount; ++loc_i) {
+            const auto loc = static_cast<Locale>(loc_i);
+            const std::string_view text = nxgallery::tr(key, loc);
+            assert(!text.empty());
+            assert(valid_utf8(text));
+            assert((text.find("{0}") != std::string_view::npos) == has0);
+            assert((text.find("{1}") != std::string_view::npos) == has1);
+        }
+    }
+
+    // Reordered argument formatting (e.g. Japanese puts destination {1} before count {0}).
+    assert(nxgallery::tr_fmt(TextKey::TelegramAlbumSentCountTo, "4", "Family", Locale::En) ==
+           "Sent 4 captures to Family");
+    assert(nxgallery::tr_fmt(TextKey::TelegramAlbumSentCountTo, "4", "家族", Locale::Ja) ==
+           "家族に4件のキャプチャーを送信しました");
+    assert(nxgallery::tr_fmt(TextKey::TelegramAlbumSentCountTo, "4", "가족", Locale::Ko) ==
+           "가족(으)로 캡처 4개 전송됨");
+
+    // Plural rules including Russian 1 / 2-4 / 5+ / 11-14.
+    assert(nxgallery::format_capture_count(1, Locale::En) == "1 capture");
+    assert(nxgallery::format_capture_count(2, Locale::En) == "2 captures");
+    assert(nxgallery::format_capture_count(3, Locale::Ko) == "3개");
+    assert(nxgallery::format_capture_count(3, Locale::Ja) == "3件");
+    assert(nxgallery::format_capture_count(1, Locale::Ru) == "1 снимок");
+    assert(nxgallery::format_capture_count(2, Locale::Ru) == "2 снимка");
+    assert(nxgallery::format_capture_count(5, Locale::Ru) == "5 снимков");
+    assert(nxgallery::format_capture_count(11, Locale::Ru) == "11 снимков");
+    assert(nxgallery::format_capture_count(21, Locale::Ru) == "21 снимок");
+    assert(nxgallery::format_capture_count(22, Locale::Ru) == "22 снимка");
+
+    // Date headers across all locales and invalid-date fallback.
+    for (std::size_t loc_i = 0; loc_i < nxgallery::kLocaleCount; ++loc_i) {
+        const auto loc = static_cast<Locale>(loc_i);
+        const std::string formatted = nxgallery::format_capture_date(2026, 12, 26, 6, loc);
+        assert(!formatted.empty() && valid_utf8(formatted));
+        assert(formatted.find("2026") != std::string::npos);
+        assert(nxgallery::format_capture_date(2026, 0, 26, 6, loc) ==
+               nxgallery::tr(TextKey::DateUnknown, loc));
+    }
+    assert(nxgallery::format_capture_date(2026, 12, 26, 6, Locale::En) ==
+           "Saturday, December 26, 2026");
+    assert(nxgallery::format_capture_date(2026, 12, 26, 6, Locale::Ko) ==
+           "2026년 12월 26일 토요일");
+    assert(nxgallery::format_capture_date(2026, 12, 26, 6, Locale::Ja) ==
+           "2026年12月26日 (土)");
+    assert(nxgallery::format_capture_date(2026, 12, 26, 6, Locale::Ru) ==
+           "суббота, 26 декабря 2026 г.");
+
+    // Visual-width clipping must not split UTF-8 sequences and must count CJK as 2 cols.
+    assert(nxgallery::clip_display_width("hello", 5) == "hello");
+    assert(nxgallery::clip_display_width("abcdefghij", 8) == "abcde...");
+    const std::string ko_clipped = nxgallery::clip_display_width("가나다라마바사", 10);
+    assert(valid_utf8(ko_clipped));
+    assert(ko_clipped == "가나다...");
+    assert(nxgallery::clip_display_width("가나다", 6) == "가나다");
+
+    // Active locale flows into backend helpers.
+    {
+        ScopedLocale korean(Locale::Ko);
+        assert(nxgallery::video_merge_selection_error({}) ==
+               nxgallery::tr(TextKey::MergeNeedTwoVideos, Locale::Ko));
+        const auto parsed = nxgallery::parse_telegram_config("discover_chats=maybe\n");
+        assert(!parsed);
+        assert(parsed.error == nxgallery::tr(TextKey::ConfigInvalidDiscover, Locale::Ko));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -691,6 +825,7 @@ int main() {
     http_request_contract();
     form_decode_contract();
     release_version_contract();
+    i18n_contract();
     album_scan_contract();
     album_limit_keeps_newest();
     return 0;

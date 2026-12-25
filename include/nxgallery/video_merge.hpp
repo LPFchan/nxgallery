@@ -1,5 +1,6 @@
 #pragma once
 
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/model.hpp>
 #include <nxgallery/telegram_batches.hpp>
 
@@ -15,14 +16,14 @@ constexpr std::uint64_t kMaximumMergedVideoBytes =
 
 inline std::string video_merge_selection_error(
     const std::vector<MediaItem> &media) {
-    if (media.size() < 2) return "Select at least two videos to merge";
+    if (media.size() < 2) return std::string(tr(TextKey::MergeNeedTwoVideos));
     std::uint64_t total = 0;
     for (const MediaItem &item : media) {
         if (item.kind != MediaKind::Video) {
-            return "Only videos can be merged";
+            return std::string(tr(TextKey::MergeVideosOnly));
         }
         if (item.size == 0 || item.size > kMaximumMergedVideoBytes - total) {
-            return "Merged video would exceed the 48 MiB Telegram limit";
+            return std::string(tr(TextKey::MergeExceedsLimit));
         }
         total += item.size;
     }

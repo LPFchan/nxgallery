@@ -1,4 +1,5 @@
 #include <nxgallery/telegram_config.hpp>
+#include <nxgallery/i18n.hpp>
 
 #include <array>
 #include <cstdint>
@@ -49,9 +50,9 @@ bool parse_id(std::string_view value, std::int64_t &output) {
     return true;
 }
 
-TelegramConfigResult failure(std::string message, std::size_t line = 0) {
+TelegramConfigResult failure(TextKey key, std::size_t line = 0) {
     TelegramConfigResult result;
-    result.error = std::move(message);
+    result.error = std::string(tr(key));
     result.line = line;
     return result;
 }
@@ -60,7 +61,7 @@ TelegramConfigResult failure(std::string message, std::size_t line = 0) {
 
 TelegramConfigResult parse_telegram_config(std::string_view input) noexcept {
     try {
-        if (input.size() > kMaximumConfigBytes) return failure("configuration is too large");
+        if (input.size() > kMaximumConfigBytes) return failure(TextKey::ConfigTooLarge);
         TelegramConfig config;
         bool token_seen = false;
         bool discover_seen = false;
@@ -73,18 +74,18 @@ TelegramConfigResult parse_telegram_config(std::string_view input) noexcept {
             input = newline == std::string_view::npos ? std::string_view{} : input.substr(newline + 1);
             if (line.empty() || line.front() == '#') continue;
             const std::size_t separator = line.find('=');
-            if (separator == std::string_view::npos) return failure("malformed configuration line", line_number);
+            if (separator == std::string_view::npos) return failure(TextKey::ConfigMalformedLine, line_number);
             const std::string_view key = trim(line.substr(0, separator));
             const std::string_view value = trim(line.substr(separator + 1));
             if (key == "bot_token") {
-                if (token_seen) return failure("duplicate bot_token", line_number);
-                if (!valid_token(value)) return failure("invalid bot_token", line_number);
+                if (token_seen) return failure(TextKey::ConfigDuplicateToken, line_number);
+                if (!valid_token(value)) return failure(TextKey::ConfigInvalidToken, line_number);
                 config.bot_token.assign(value);
                 token_seen = true;
             } else if (key == "discover_chats") {
-                if (discover_seen) return failure("duplicate discover_chats", line_number);
+                if (discover_seen) return failure(TextKey::ConfigDuplicateDiscover, line_number);
                 if (value == "true") config.discover_chats = true;
-                else if (value != "false") return failure("discover_chats must be true or false", line_number);
+                else if (value != "false") return failure(TextKey::ConfigInvalidDiscover, line_number);
                 else config.discover_chats = false;
                 discover_seen = true;
             } else if (key == "chat") {
@@ -92,20 +93,20 @@ TelegramConfigResult parse_telegram_config(std::string_view input) noexcept {
                 std::int64_t id = 0;
                 const std::string_view id_text = trim(value.substr(0, divider));
                 const std::string_view title = divider == std::string_view::npos ? std::string_view{} : trim(value.substr(divider + 1));
-                if (!parse_id(id_text, id) || title.empty() || title.size() > 128) return failure("chat must be ID|Title", line_number);
-                if (!chat_ids.insert(id).second) return failure("duplicate chat id", line_number);
+                if (!parse_id(id_text, id) || title.empty() || title.size() > 128) return failure(TextKey::ConfigInvalidChat, line_number);
+                if (!chat_ids.insert(id).second) return failure(TextKey::ConfigDuplicateChatId, line_number);
                 config.chats.push_back({id, std::string(title), "configured"});
             } else {
-                return failure("unknown configuration key", line_number);
+                return failure(TextKey::ConfigUnknownKey, line_number);
             }
         }
-        if (!token_seen) return failure("bot_token is missing");
-        if (config.chats.empty() && !config.discover_chats) return failure("at least one chat is required when discovery is disabled");
+        if (!token_seen) return failure(TextKey::ConfigMissingToken);
+        if (config.chats.empty() && !config.discover_chats) return failure(TextKey::ConfigChatRequired);
         TelegramConfigResult result;
         result.config = std::move(config);
         return result;
     } catch (...) {
-        return failure("configuration validation failed");
+        return failure(TextKey::ConfigValidationFailed);
     }
 }
 
@@ -123,23 +124,23 @@ std::string serialize_telegram_config(const TelegramConfig &config) {
 
 TelegramConfigResult load_telegram_config(const char *path) noexcept {
     try {
-        if (path == nullptr || *path == '\0') return failure("configuration path is empty");
+        if (path == nullptr || *path == '\0') return failure(TextKey::ConfigPathEmpty);
         std::ifstream input(path, std::ios::binary);
-        if (!input) return failure("configuration could not be read");
+        if (!input) return failure(TextKey::ConfigReadFailed);
         std::string contents;
         std::array<char, 1024> buffer{};
         while (input) {
             input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
             const std::streamsize count = input.gcount();
             if (count > 0) {
-                if (contents.size() + static_cast<std::size_t>(count) > kMaximumConfigBytes) return failure("configuration is too large");
+                if (contents.size() + static_cast<std::size_t>(count) > kMaximumConfigBytes) return failure(TextKey::ConfigTooLarge);
                 contents.append(buffer.data(), static_cast<std::size_t>(count));
             }
         }
-        if (!input.eof()) return failure("configuration could not be read");
+        if (!input.eof()) return failure(TextKey::ConfigReadFailed);
         return parse_telegram_config(contents);
     } catch (...) {
-        return failure("configuration could not be read");
+        return failure(TextKey::ConfigReadFailed);
     }
 }
 

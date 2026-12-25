@@ -1,4 +1,5 @@
 #include <nxgallery/https_trust.hpp>
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/release_update.hpp>
 
 #include <curl/curl.h>
@@ -49,7 +50,7 @@ bool parse_release(const std::string &body, ReleaseAsset &release,
                    std::string &error) {
     json_tokener *tokener = json_tokener_new();
     if (tokener == nullptr) {
-        error = "Could not prepare the GitHub release response parser";
+        error = std::string(tr(TextKey::UpdateParserFailed));
         return false;
     }
     json_object *parsed = json_tokener_parse_ex(
@@ -59,24 +60,24 @@ bool parse_release(const std::string &body, ReleaseAsset &release,
     std::unique_ptr<json_object, JsonDeleter> root(parsed);
     if (parse_error != json_tokener_success || root == nullptr ||
         json_object_get_type(root.get()) != json_type_object) {
-        error = "GitHub returned an invalid release response";
+        error = std::string(tr(TextKey::UpdateInvalidResponse));
         return false;
     }
 
     if (!json_string(root.get(), "tag_name", release.version)) {
-        error = "The latest GitHub release has no version tag";
+        error = std::string(tr(TextKey::UpdateNoVersionTag));
         return false;
     }
     json_object *prerelease = nullptr;
     if (json_object_object_get_ex(root.get(), "prerelease", &prerelease) &&
         json_object_get_boolean(prerelease)) {
-        error = "The latest GitHub release is a prerelease";
+        error = std::string(tr(TextKey::UpdatePrerelease));
         return false;
     }
     json_object *assets = nullptr;
     if (!json_object_object_get_ex(root.get(), "assets", &assets) ||
         assets == nullptr || json_object_get_type(assets) != json_type_array) {
-        error = "The latest GitHub release has no assets";
+        error = std::string(tr(TextKey::UpdateNoAssets));
         return false;
     }
     const std::size_t count = json_object_array_length(assets);
@@ -95,30 +96,30 @@ bool parse_release(const std::string &body, ReleaseAsset &release,
             !json_string(asset, "digest", digest) ||
             !json_object_object_get_ex(asset, "size", &size) || size == nullptr ||
             json_object_get_type(size) != json_type_int) {
-            error = "The nxgallery.nro release asset is incomplete";
+            error = std::string(tr(TextKey::UpdateAssetIncomplete));
             return false;
         }
         constexpr char kSha256Prefix[] = "sha256:";
         if (digest.rfind(kSha256Prefix, 0) != 0 ||
             digest.size() != sizeof(kSha256Prefix) - 1 + 64) {
-            error = "The nxgallery.nro release asset has no SHA-256 digest";
+            error = std::string(tr(TextKey::UpdateAssetNoDigest));
             return false;
         }
         const std::int64_t signed_size = json_object_get_int64(size);
         if (signed_size <= 0 ||
             static_cast<std::uint64_t>(signed_size) > kMaximumNroBytes) {
-            error = "The nxgallery.nro release asset has an invalid size";
+            error = std::string(tr(TextKey::UpdateAssetInvalidSize));
             return false;
         }
         release.size = static_cast<std::uint64_t>(signed_size);
         release.sha256 = digest.substr(sizeof(kSha256Prefix) - 1);
         if (release.url.rfind(kDownloadUrlPrefix, 0) != 0) {
-            error = "The nxgallery.nro release asset has an unexpected URL";
+            error = std::string(tr(TextKey::UpdateAssetUnexpectedUrl));
             return false;
         }
         return true;
     }
-    error = "The latest GitHub release does not include nxgallery.nro";
+    error = std::string(tr(TextKey::UpdateAssetMissing));
     return false;
 }
 
@@ -216,7 +217,7 @@ bool fetch_latest_release(std::string &body, long &response_code,
                           std::string &error) {
     CURL *curl = curl_easy_init();
     if (!configure_https(curl, kGithubLatestReleaseUrl, cancel_requested)) {
-        error = "Could not prepare the GitHub release check";
+        error = std::string(tr(TextKey::UpdatePrepareCheckFailed));
         return false;
     }
     curl_slist *headers = nullptr;
@@ -231,8 +232,8 @@ bool fetch_latest_release(std::string &body, long &response_code,
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
     if (code != CURLE_OK) {
-        error = "GitHub release check failed: " +
-            std::string(curl_easy_strerror(code));
+        error = tr_fmt(TextKey::UpdateCheckFailedDetail,
+                       curl_easy_strerror(code));
         return false;
     }
     body = std::move(download.bytes);
@@ -244,14 +245,14 @@ bool download_asset(const ReleaseAsset &release, const std::string &path,
                     UpdateProgress &progress, std::string &error) {
     std::FILE *output = std::fopen(path.c_str(), "wb");
     if (output == nullptr) {
-        error = "Could not create the update file on the SD card";
+        error = std::string(tr(TextKey::UpdateCreateFileFailed));
         return false;
     }
     CURL *curl = curl_easy_init();
     if (!configure_https(curl, release.url, cancel_requested)) {
         std::fclose(output);
         std::remove(path.c_str());
-        error = "Could not prepare the update download";
+        error = std::string(tr(TextKey::UpdatePrepareDownloadFailed));
         return false;
     }
     FileDownload download{output, 0, release.size};
@@ -277,8 +278,9 @@ bool download_asset(const ReleaseAsset &release, const std::string &path,
     if (code != CURLE_OK || response_code != 200 || !file_ok || !synced ||
         download.written != release.size) {
         std::remove(path.c_str());
-        error = code == CURLE_ABORTED_BY_CALLBACK ? "Update cancelled" :
-            "The nxgallery.nro download was incomplete";
+        error = std::string(tr(code == CURLE_ABORTED_BY_CALLBACK
+            ? TextKey::UpdateCancelled
+            : TextKey::UpdateDownloadIncomplete));
         return false;
     }
     return true;
@@ -358,14 +360,14 @@ bool install_atomically(const std::string &temporary,
     const std::string previous = installed + ".previous";
     (void)std::remove(previous.c_str());
     if (std::rename(installed.c_str(), previous.c_str()) != 0 && errno != ENOENT) {
-        error = "Could not preserve the previous NX Gallery version";
+        error = std::string(tr(TextKey::UpdatePreservePreviousFailed));
         return false;
     }
     if (std::rename(temporary.c_str(), installed.c_str()) == 0) return true;
     const int install_error = errno;
     (void)std::rename(previous.c_str(), installed.c_str());
     errno = install_error;
-    error = "Could not install the downloaded NX Gallery update";
+    error = std::string(tr(TextKey::UpdateInstallFailed));
     return false;
 }
 
@@ -382,8 +384,8 @@ UpdateResult check_latest_release(const std::string &current_version,
     if (response_code == 404) return {};
     if (response_code != 200) {
         return {UpdateOutcome::Failed, {},
-                "GitHub release check returned HTTP " +
-                    std::to_string(response_code)};
+                tr_fmt(TextKey::UpdateCheckHttpError,
+                       std::to_string(response_code))};
     }
     ReleaseAsset release;
     if (!parse_release(response, release, error)) {
@@ -394,7 +396,7 @@ UpdateResult check_latest_release(const std::string &current_version,
     UpdateResult result;
     result.outcome = UpdateOutcome::Available;
     result.version = std::move(release.version);
-    result.message = "NX Gallery " + result.version + " is available";
+    result.message = tr_fmt(TextKey::UpdateAvailable, result.version);
     result.asset_url = std::move(release.url);
     result.sha256 = std::move(release.sha256);
     result.asset_size = release.size;
@@ -410,7 +412,7 @@ UpdateResult install_release(const UpdateResult &available_release,
         available_release.sha256.size() != 64 ||
         available_release.asset_size == 0) {
         return {UpdateOutcome::Failed, available_release.version,
-                "The selected NX Gallery release is invalid"};
+                std::string(tr(TextKey::UpdateReleaseInvalid))};
     }
     ReleaseAsset release{available_release.version, available_release.asset_url,
                          available_release.sha256,
@@ -428,15 +430,14 @@ UpdateResult install_release(const UpdateResult &available_release,
         !valid_nro(temporary, release.size)) {
         std::remove(temporary.c_str());
         return {UpdateOutcome::Failed, release.version,
-                "The downloaded nxgallery.nro failed verification"};
+                std::string(tr(TextKey::UpdateVerificationFailed))};
     }
     if (!install_atomically(temporary, installed_path, error)) {
         std::remove(temporary.c_str());
         return {UpdateOutcome::Failed, release.version, std::move(error)};
     }
     return {UpdateOutcome::Installed, release.version,
-            "NX Gallery " + release.version +
-                " is installed. Restart the app to use it."};
+            tr_fmt(TextKey::UpdateInstalled, release.version)};
 }
 
 }  // namespace nxgallery
