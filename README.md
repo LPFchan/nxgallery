@@ -27,6 +27,10 @@ play captured videos, and share selected media to Telegram.
 - Background upload queue: keep browsing, playing and sharing while earlier
   selections send, then cancel or retry each one from the Uploads list.
 - Video durations on grid thumbnails.
+- Localized UI, date headers, notices, and LAN bot-setup page automatically
+  following the Switch system language across all 13 Horizon languages (English,
+  Japanese, Korean, Simplified/Traditional Chinese, French, German, Italian,
+  Spanish, Dutch, European/Brazilian Portuguese, and Russian).
 - Explicit in-app updates to newer stable releases, with SHA-256 and NRO
   validation before installation.
 

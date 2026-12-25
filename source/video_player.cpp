@@ -1,4 +1,5 @@
 #include <nxgallery/horizon_album.hpp>
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/video_player.hpp>
 
 extern "C" {
@@ -161,7 +162,7 @@ struct VideoPlayer::Impl {
     void decode(MediaItem media) {
         std::string path;
         std::string error;
-        set_message("Loading video...");
+        set_message(std::string(tr(TextKey::VideoLoading)));
         if (!materialize_media_path(media, path, error)) {
             set_message(std::move(error));
             std::printf("NXGALLERY_DIAGNOSTIC event=video_playback state=materialize_failed\n");
@@ -230,7 +231,7 @@ struct VideoPlayer::Impl {
             char ffmpeg_error[AV_ERROR_MAX_STRING_SIZE]{};
             av_strerror(open_result < 0 ? open_result : info_result,
                         ffmpeg_error, sizeof(ffmpeg_error));
-            set_message(std::string("Could not open video: ") + ffmpeg_error);
+            set_message(tr_fmt(TextKey::VideoOpenFailedDetail, ffmpeg_error));
             std::printf("NXGALLERY_DIAGNOSTIC event=video_playback state=open_failed code=%d reason=%s\n",
                         open_result < 0 ? open_result : info_result, ffmpeg_error);
             finish();
@@ -239,7 +240,7 @@ struct VideoPlayer::Impl {
         const int stream_index = av_find_best_stream(
             format, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
         if (stream_index < 0) {
-            set_message("Video capture has no decodable stream");
+            set_message(std::string(tr(TextKey::VideoNoDecodableStream)));
             std::printf("NXGALLERY_DIAGNOSTIC event=video_playback state=no_video_stream\n");
             finish();
             return;
@@ -262,7 +263,7 @@ struct VideoPlayer::Impl {
         if (codec == nullptr ||
             avcodec_parameters_to_context(codec, stream->codecpar) < 0 ||
             avcodec_open2(codec, decoder, nullptr) < 0) {
-            set_message("Could not initialize video decoder");
+            set_message(std::string(tr(TextKey::VideoDecoderInitFailed)));
             std::printf("NXGALLERY_DIAGNOSTIC event=video_playback state=decoder_failed codec=%d\n",
                         static_cast<int>(stream->codecpar->codec_id));
             finish();
@@ -274,7 +275,7 @@ struct VideoPlayer::Impl {
         packet = av_packet_alloc();
         frame = av_frame_alloc();
         if (scaler == nullptr || packet == nullptr || frame == nullptr) {
-            set_message("Could not allocate video decoder buffers");
+            set_message(std::string(tr(TextKey::VideoDecoderBuffersFailed)));
             std::printf("NXGALLERY_DIAGNOSTIC event=video_playback state=buffer_failed\n");
             finish();
             return;
@@ -349,7 +350,7 @@ struct VideoPlayer::Impl {
             }
         }
 
-        set_message(is_paused ? "Paused" : "Playing");
+        set_message(std::string(tr(is_paused ? TextKey::VideoPaused : TextKey::VideoPlaying)));
         AVRational frame_rate = stream->r_frame_rate;
         if (frame_rate.num <= 0 || frame_rate.den <= 0) {
             frame_rate = stream->avg_frame_rate;
@@ -893,7 +894,7 @@ struct VideoPlayer::Impl {
         }
         if (!stop_requested) {
             if (playback_duration_ms > 0) playback_position_ms = playback_duration_ms.load();
-            set_message("Playback finished");
+            set_message(std::string(tr(TextKey::VideoPlaybackFinished)));
             std::printf("NXGALLERY_DIAGNOSTIC event=video_playback state=finished frames=%llu presented_frames=%llu dropped_frames=%llu dropped_packets=%llu audio_clock_ms=%llu queued_ms=%llu\n",
                         static_cast<unsigned long long>(decoded_frames.load()),
                         static_cast<unsigned long long>(presented_video_frames),
@@ -912,13 +913,13 @@ struct VideoPlayer::Impl {
         }
         } catch (const std::bad_alloc &) {
             finish();
-            fail_playback("Playback stopped: applet memory is full", "out_of_memory");
+            fail_playback(tr_cstr(TextKey::VideoPlaybackOutOfMemory), "out_of_memory");
         } catch (const std::exception &error) {
             finish();
-            fail_playback("Playback stopped unexpectedly", error.what());
+            fail_playback(tr_cstr(TextKey::VideoPlaybackStoppedUnexpectedly), error.what());
         } catch (...) {
             finish();
-            fail_playback("Playback stopped unexpectedly", "unknown_exception");
+            fail_playback(tr_cstr(TextKey::VideoPlaybackStoppedUnexpectedly), "unknown_exception");
         }
     }
 };
@@ -938,24 +939,24 @@ void VideoPlayer::play(const MediaItem &media) {
     impl_->stop_requested = false;
     impl_->is_paused = false;
     impl_->is_active = true;
-    impl_->set_message("Loading video...");
+    impl_->set_message(std::string(tr(TextKey::VideoLoading)));
     std::printf("NXGALLERY_DIAGNOSTIC event=video_playback state=loading\n");
     try {
         impl_->worker = std::thread([this, media] {
             try {
                 impl_->decode(media);
             } catch (const std::bad_alloc &) {
-                impl_->fail_playback("Playback stopped: applet memory is full",
+                impl_->fail_playback(tr_cstr(TextKey::VideoPlaybackOutOfMemory),
                                      "out_of_memory");
             } catch (const std::exception &error) {
-                impl_->fail_playback("Playback stopped unexpectedly", error.what());
+                impl_->fail_playback(tr_cstr(TextKey::VideoPlaybackStoppedUnexpectedly), error.what());
             } catch (...) {
-                impl_->fail_playback("Playback stopped unexpectedly",
+                impl_->fail_playback(tr_cstr(TextKey::VideoPlaybackStoppedUnexpectedly),
                                      "unknown_exception");
             }
         });
     } catch (const std::exception &error) {
-        impl_->fail_playback("Could not start video playback", error.what());
+        impl_->fail_playback(tr_cstr(TextKey::VideoPlaybackStartFailed), error.what());
     }
 }
 
@@ -966,7 +967,7 @@ void VideoPlayer::toggle_pause() {
     if (device != 0 && impl_->audio_primed) {
         SDL_PauseAudioDevice(device, impl_->is_paused ? 1 : 0);
     }
-    impl_->set_message(impl_->is_paused ? "Paused" : "Playing");
+    impl_->set_message(std::string(tr(impl_->is_paused ? TextKey::VideoPaused : TextKey::VideoPlaying)));
     std::printf("NXGALLERY_DIAGNOSTIC event=video_playback state=%s\n",
                 impl_->is_paused ? "paused" : "playing");
     impl_->wake.notify_all();

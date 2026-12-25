@@ -1,4 +1,5 @@
 #include <nxgallery/horizon_album.hpp>
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/mp4_duration.hpp>
 
 #include <switch.h>
@@ -100,11 +101,11 @@ bool parse_caps_index(const std::string &path, std::size_t &index) {
 
 bool ensure_cache_directory(std::string &error) {
     if (mkdir("sdmc:/switch/nxgallery", 0777) != 0 && errno != EEXIST) {
-        error = "Could not create NX Gallery app directory";
+        error = std::string(tr(TextKey::HorizonCreateAppDirFailed));
         return false;
     }
     if (mkdir(kCacheDirectory, 0777) != 0 && errno != EEXIST) {
-        error = "Could not create NX Gallery media cache";
+        error = std::string(tr(TextKey::HorizonCreateCacheDirFailed));
         return false;
     }
     return true;
@@ -120,18 +121,18 @@ bool materialize_photo(const CapsAlbumEntry &entry, const std::string &path,
     u64 size = 0;
     Result result = capsaGetAlbumFileSize(&entry.file_id, &size);
     if (R_FAILED(result)) {
-        error = "Could not read photo size: " + result_code(result);
+        error = tr_fmt(TextKey::HorizonReadPhotoSizeFailedDetail, result_code(result));
         return false;
     }
     if (size == 0 || size > kMaximumPhotoMaterialization) {
-        error = "Photo capture has an unsupported size";
+        error = std::string(tr(TextKey::HorizonPhotoUnsupportedSize));
         return false;
     }
     std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
     u64 actual_size = 0;
     result = capsaLoadAlbumFile(&entry.file_id, &actual_size, bytes.data(), size);
     if (R_FAILED(result) || actual_size == 0 || actual_size > size) {
-        error = "Could not load photo capture: " + result_code(result);
+        error = tr_fmt(TextKey::HorizonLoadPhotoFailedDetail, result_code(result));
         return false;
     }
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -140,7 +141,7 @@ bool materialize_photo(const CapsAlbumEntry &entry, const std::string &path,
     output.close();
     if (!output) {
         std::remove(path.c_str());
-        error = "Could not cache photo capture";
+        error = std::string(tr(TextKey::HorizonCachePhotoFailed));
         return false;
     }
     return true;
@@ -153,7 +154,7 @@ bool materialize_thumbnail(const CapsAlbumEntry &entry, const std::string &path,
     const Result result = capsaLoadAlbumFileThumbnail(
         &entry.file_id, &actual_size, bytes.data(), bytes.size());
     if (R_FAILED(result) || actual_size == 0 || actual_size > bytes.size()) {
-        error = "Could not load capture thumbnail: " + result_code(result);
+        error = tr_fmt(TextKey::HorizonLoadThumbnailFailedDetail, result_code(result));
         return false;
     }
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -162,7 +163,7 @@ bool materialize_thumbnail(const CapsAlbumEntry &entry, const std::string &path,
     output.close();
     if (!output) {
         std::remove(path.c_str());
-        error = "Could not cache capture thumbnail";
+        error = std::string(tr(TextKey::HorizonCacheThumbnailFailed));
         return false;
     }
     return true;
@@ -184,21 +185,21 @@ bool materialize_video(const CapsAlbumEntry &entry, const std::string &path,
     u64 stream = 0;
     Result result = open_movie_stream(entry, stream);
     if (R_FAILED(result)) {
-        error = "Could not open movie capture: " + result_code(result);
+        error = tr_fmt(TextKey::HorizonOpenMovieFailedDetail, result_code(result));
         return false;
     }
     u64 size = 0;
     result = capsaGetAlbumMovieStreamSize(stream, &size);
     if (R_FAILED(result) || size == 0 || size > kMaximumVideoMaterialization) {
         (void)capsaCloseAlbumMovieStream(stream);
-        error = R_FAILED(result) ? "Could not read movie size: " + result_code(result) :
-                                  "Video exceeds the Bot API 50 MB limit";
+        error = R_FAILED(result) ? tr_fmt(TextKey::HorizonReadMovieSizeFailedDetail, result_code(result)) :
+                                   std::string(tr(TextKey::VideoTooLarge));
         return false;
     }
     std::ofstream output(partial_path, std::ios::binary | std::ios::trunc);
     if (!output) {
         (void)capsaCloseAlbumMovieStream(stream);
-        error = "Could not create cached movie capture";
+        error = std::string(tr(TextKey::HorizonCreateCachedMovieFailed));
         return false;
     }
     std::vector<unsigned char> buffer(kMovieReadBlock);
@@ -219,8 +220,8 @@ bool materialize_video(const CapsAlbumEntry &entry, const std::string &path,
     output.close();
     if (R_FAILED(result) || R_FAILED(close_result) || !output || offset != size) {
         std::remove(partial_path.c_str());
-        error = R_FAILED(result) ? "Could not read movie capture: " + result_code(result) :
-                                  "Could not cache complete movie capture";
+        error = R_FAILED(result) ? tr_fmt(TextKey::HorizonReadMovieFailedDetail, result_code(result)) :
+                                   std::string(tr(TextKey::HorizonCacheMovieFailed));
         return false;
     }
     if (std::rename(partial_path.c_str(), path.c_str()) != 0) {
@@ -231,7 +232,7 @@ bool materialize_video(const CapsAlbumEntry &entry, const std::string &path,
             std::remove(partial_path.c_str());
         }
         if (existing_file(path)) return true;
-        error = "Could not cache complete movie capture";
+        error = std::string(tr(TextKey::HorizonCacheMovieFailed));
         return false;
     }
     return true;
@@ -280,7 +281,7 @@ std::uint64_t movie_stream_duration_ms(const CapsAlbumEntry &entry) {
 AlbumScanResult scan_horizon_album(std::size_t maximum_items) noexcept {
     AlbumScanResult output;
     if (maximum_items == 0) {
-        output.error = "Album item limit must be non-zero";
+        output.error = std::string(tr(TextKey::HorizonInvalidLimit));
         return output;
     }
     try {
@@ -288,7 +289,7 @@ AlbumScanResult scan_horizon_album(std::size_t maximum_items) noexcept {
         if (!g_capsa_initialized) {
             const Result result = capsaInitialize();
             if (R_FAILED(result)) {
-                output.error = "Horizon Album service unavailable: " + result_code(result);
+                output.error = tr_fmt(TextKey::HorizonServiceUnavailableDetail, result_code(result));
                 return output;
             }
             g_capsa_initialized = true;
@@ -325,7 +326,7 @@ AlbumScanResult scan_horizon_album(std::size_t maximum_items) noexcept {
         }
     } catch (...) {
         output.items.clear();
-        output.error = "Horizon Album enumeration ran out of memory";
+        output.error = std::string(tr(TextKey::HorizonEnumOutOfMemory));
     }
     return output;
 }
@@ -342,7 +343,7 @@ bool materialize_media_path(const MediaItem &media, std::string &path,
         {
             std::lock_guard<std::mutex> lock(g_album_mutex);
             if (!g_capsa_initialized || index >= g_entries.size()) {
-                error = "Capture is no longer available from Horizon Album";
+                error = std::string(tr(TextKey::HorizonCaptureGone));
                 return false;
             }
             entry = g_entries[index];
@@ -353,7 +354,7 @@ bool materialize_media_path(const MediaItem &media, std::string &path,
         }
         return materialize_video(entry, path, error);
     } catch (...) {
-        error = "Capture materialization ran out of memory";
+        error = std::string(tr(TextKey::HorizonMaterializeOutOfMemory));
         return false;
     }
 }
@@ -367,12 +368,12 @@ bool materialize_thumbnail_path(const MediaItem &media, std::string &path,
                 path = media.path;
                 return true;
             }
-            error = "Video thumbnail is unavailable";
+            error = std::string(tr(TextKey::HorizonVideoThumbnailUnavailable));
             return false;
         }
         std::lock_guard<std::mutex> lock(g_album_mutex);
         if (!g_capsa_initialized || index >= g_entries.size()) {
-            error = "Capture is no longer available from Horizon Album";
+            error = std::string(tr(TextKey::HorizonCaptureGone));
             return false;
         }
         const CapsAlbumEntry &entry = g_entries[index];
@@ -381,7 +382,7 @@ bool materialize_thumbnail_path(const MediaItem &media, std::string &path,
         if (!ensure_cache_directory(error)) return false;
         return materialize_thumbnail(entry, path, error);
     } catch (...) {
-        error = "Thumbnail materialization ran out of memory";
+        error = std::string(tr(TextKey::HorizonThumbnailOutOfMemory));
         return false;
     }
 }

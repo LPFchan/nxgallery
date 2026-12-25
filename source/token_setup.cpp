@@ -1,5 +1,6 @@
 #include <nxgallery/token_setup.hpp>
 
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/telegram_config.hpp>
 
 #include <algorithm>
@@ -60,10 +61,15 @@ std::string http_response(std::string_view status, std::string_view content_type
 }
 
 std::string page_shell(std::string_view heading, std::string_view content) {
-    std::string page =
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    std::string page = "<!doctype html><html lang=\"";
+    page.append(locale_bcp47(active_locale()));
+    page.append(
+        "\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>NX Gallery setup</title><style>"
+        "<title>");
+    page.append(tr(TextKey::WebSetupPageTitle));
+    page.append(
+        "</title><style>"
         "body{font-family:-apple-system,system-ui,sans-serif;margin:0;"
         "background:#ebebeb;color:#2d2d2d;display:flex;justify-content:center}"
         "main{max-width:26rem;width:100%;padding:2rem 1.25rem;box-sizing:border-box}"
@@ -75,7 +81,7 @@ std::string page_shell(std::string_view heading, std::string_view content) {
         ".notice{color:#c83741}"
         "@media(prefers-color-scheme:dark){body{background:#2d2d2d;color:#ebebeb}"
         "input{background:#1c1c1e;border-color:#4a4a4e}}"
-        "</style></head><body><main><h1>";
+        "</style></head><body><main><h1>");
     page.append(heading);
     page.append("</h1>");
     page.append(content);
@@ -84,10 +90,9 @@ std::string page_shell(std::string_view heading, std::string_view content) {
 }
 
 std::string token_form_page(std::string_view notice) {
-    std::string content =
-        "<p>Paste the bot token from <b>@BotFather</b> in Telegram. "
-        "It travels only over your local network and is stored only on the "
-        "Switch's SD card.</p>";
+    std::string content = "<p>";
+    content.append(tr(TextKey::WebSetupIntroHtml));
+    content.append("</p>");
     if (!notice.empty()) {
         content.append("<p class=\"notice\">");
         content.append(notice);
@@ -97,15 +102,19 @@ std::string token_form_page(std::string_view notice) {
         "<form method=\"post\"><input name=\"token\" "
         "placeholder=\"123456789:AbCdEf...\" autocomplete=\"off\" "
         "autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" "
-        "required><button>Send to Switch</button></form>");
-    return page_shell("Connect NX Gallery to Telegram", content);
+        "required><button>");
+    content.append(tr(TextKey::WebSetupSendButton));
+    content.append("</button></form>");
+    return page_shell(tr(TextKey::WebSetupHeading), content);
 }
 
 std::string token_received_page() {
-    return page_shell("Token sent",
-                      "<p>Done &mdash; return to your Switch.</p>"
-                      "<p>If the token turns out to be wrong, the Switch will "
-                      "show an error and you can run setup again.</p>");
+    std::string content = "<p>";
+    content.append(tr(TextKey::WebSetupDoneLine1Html));
+    content.append("</p><p>");
+    content.append(tr(TextKey::WebSetupDoneLine2));
+    content.append("</p>");
+    return page_shell(tr(TextKey::WebSetupDoneHeading), content);
 }
 
 void cleanse(std::string &value) {
@@ -232,14 +241,14 @@ TokenSetupServer::~TokenSetupServer() { stop(); }
 bool TokenSetupServer::start(const std::string &display_host, std::uint16_t port,
                              const std::string &path_secret, std::string &error) {
     if (worker_.joinable()) {
-        error = "Setup is already running";
+        error = std::string(tr(TextKey::SetupAlreadyRunning));
         return false;
     }
     path_ = "/s/" + path_secret;
     url_ = "http://" + display_host + ":" + std::to_string(port) + path_;
     listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd_ < 0) {
-        error = "Could not create the setup socket";
+        error = std::string(tr(TextKey::SetupSocketFailed));
         return false;
     }
     const int enable = 1;
@@ -252,7 +261,7 @@ bool TokenSetupServer::start(const std::string &display_host, std::uint16_t port
         listen(listen_fd_, 4) != 0) {
         close(listen_fd_);
         listen_fd_ = -1;
-        error = "Could not open the setup port";
+        error = std::string(tr(TextKey::SetupPortFailed));
         return false;
     }
     stop_requested_ = false;
@@ -308,9 +317,7 @@ std::string TokenSetupServer::handle_request(const HttpRequest &request,
         cleanse(token);
         return http_response(
             "200 OK", "text/html; charset=utf-8",
-            token_form_page("That does not look like a bot token. It should "
-                            "look like <b>123456789:AbCdEf...</b> &mdash; "
-                            "copy it exactly from @BotFather."));
+            token_form_page(tr(TextKey::WebSetupInvalidTokenHtml)));
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -329,7 +336,7 @@ void TokenSetupServer::serve() {
         if (ready < 0) {
             if (errno == EINTR) continue;
             std::lock_guard<std::mutex> lock(mutex_);
-            failure_ = "The setup listener stopped unexpectedly";
+            failure_ = std::string(tr(TextKey::SetupListenerStopped));
             state_ = State::Failed;
             return;
         }

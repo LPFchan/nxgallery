@@ -3,6 +3,7 @@
 #include <nxgallery/gallery_app.hpp>
 #include <nxgallery/horizon_album.hpp>
 #include <nxgallery/https_trust.hpp>
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/telegram_config.hpp>
 #include <nxgallery/video_player.hpp>
 
@@ -383,6 +384,19 @@ int main(int argc, char **argv) {
     nxgallery::install_crash_diagnostics();
     const ProbeOptions probe = parse_probe_options(argc, argv);
     const bool probe_mode = probe.enabled;
+    if (!probe_mode) {
+        u64 language_code = 0;
+        SetLanguage system_language = SetLanguage_ENUS;
+        if (R_SUCCEEDED(setInitialize())) {
+            if (R_SUCCEEDED(setGetSystemLanguage(&language_code)) &&
+                R_SUCCEEDED(setMakeLanguage(language_code, &system_language))) {
+                nxgallery::set_active_locale(
+                    nxgallery::locale_from_horizon_language(
+                        static_cast<std::int32_t>(system_language)));
+            }
+            setExit();
+        }
+    }
     const AppletType applet_type = appletGetAppletType();
     const bool constrained_applet = applet_type == AppletType_LibraryApplet;
     SocketInitConfig socket_config = *socketGetDefaultInitConfig();
@@ -392,10 +406,11 @@ int main(int argc, char **argv) {
     if (nxlink_socket >= 0) {
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         std::setvbuf(stderr, nullptr, _IONBF, 0);
-        std::printf("NXGALLERY_DIAGNOSTIC event=startup probe=%s applet_type=%u constrained=%s\n",
+        std::printf("NXGALLERY_DIAGNOSTIC event=startup probe=%s applet_type=%u constrained=%s locale=%s\n",
                     probe_mode ? "true" : "false",
                     static_cast<unsigned int>(applet_type),
-                    constrained_applet ? "true" : "false");
+                    constrained_applet ? "true" : "false",
+                    nxgallery::locale_bcp47(nxgallery::active_locale()));
     }
     bool curl_ready = false;
     bool release_updates_enabled = false;
@@ -407,7 +422,7 @@ int main(int argc, char **argv) {
         OPENSSL_cleanse(seed, sizeof(seed));
         curl_ready = RAND_status() == 1 && curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     } else {
-        telegram_status = "Network initialization failed";
+        telegram_status = std::string(nxgallery::tr(nxgallery::TextKey::NetworkInitFailed));
     }
 
     std::unique_ptr<nxgallery::TelegramBot> bot;
@@ -505,6 +520,13 @@ int main(int argc, char **argv) {
         pu::ui::render::RendererInitOptions options(
             SDL_INIT_VIDEO, pu::ui::render::RendererHardwareFlags, 1280, 720);
         options.SetPlServiceType(PlServiceType_User);
+        const nxgallery::Locale active = nxgallery::active_locale();
+        if (active == nxgallery::Locale::ZhHans) {
+            options.AddDefaultSharedFont(PlSharedFontType_ChineseSimplified);
+            options.AddDefaultSharedFont(PlSharedFontType_ExtChineseSimplified);
+        } else if (active == nxgallery::Locale::ZhHant) {
+            options.AddDefaultSharedFont(PlSharedFontType_ChineseTraditional);
+        }
         options.AddDefaultSharedFont(PlSharedFontType_Standard);
         options.AddDefaultSharedFont(PlSharedFontType_KO);
         options.AddDefaultSharedFont(PlSharedFontType_NintendoExt);

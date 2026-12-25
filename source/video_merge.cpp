@@ -1,4 +1,5 @@
 #include <nxgallery/horizon_album.hpp>
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/video_merge.hpp>
 
 extern "C" {
@@ -21,10 +22,10 @@ extern "C" {
 namespace nxgallery {
 namespace {
 
-std::string ffmpeg_error(const char *prefix, int code) {
+std::string ffmpeg_error(TextKey prefix, int code) {
     char detail[AV_ERROR_MAX_STRING_SIZE]{};
     av_strerror(code, detail, sizeof(detail));
-    return std::string(prefix) + ": " + detail;
+    return std::string(tr(prefix)) + ": " + detail;
 }
 
 bool compatible_stream(const AVCodecParameters *left,
@@ -80,6 +81,10 @@ VideoMergeResult failure(std::string message) {
     return {false, {}, std::move(message)};
 }
 
+VideoMergeResult failure(TextKey key) {
+    return failure(std::string(tr(key)));
+}
+
 }  // namespace
 
 VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
@@ -88,7 +93,7 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
     try {
         const std::string selection_error = video_merge_selection_error(media);
         if (!selection_error.empty()) return failure(selection_error);
-        if (output_path.empty()) return failure("Merged video path is unavailable");
+        if (output_path.empty()) return failure(TextKey::MergePathUnavailable);
         (void)std::remove(output_path.c_str());
 
         std::vector<std::string> paths;
@@ -98,30 +103,29 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
             std::string path;
             std::string error;
             if (!materialize_media_path(item, path, error)) {
-                return failure(error.empty() ? "Could not read a selected video" :
+                return failure(error.empty() ? std::string(tr(TextKey::MergeReadVideoFailed)) :
                                                std::move(error));
             }
             struct stat status {};
             if (stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode) ||
                 status.st_size <= 0) {
-                return failure("A selected video is unavailable");
+                return failure(TextKey::MergeVideoUnavailable);
             }
             const std::uint64_t size =
                 static_cast<std::uint64_t>(status.st_size);
             if (size > kMaximumMergedVideoBytes - total_bytes) {
-                return failure(
-                    "Merged video would exceed the 48 MiB Telegram limit");
+                return failure(TextKey::MergeExceedsLimit);
             }
             total_bytes += size;
             paths.push_back(std::move(path));
         }
         if (progress && !progress(0, total_bytes)) {
-            return failure("Transfer cancelled");
+            return failure(TextKey::TransferCancelled);
         }
 
         OutputOwner output;
         PacketOwner packet;
-        if (packet.packet == nullptr) return failure("Could not prepare video merge");
+        if (packet.packet == nullptr) return failure(TextKey::MergePrepareFailed);
 
         std::uint64_t processed_bytes = 0;
         std::int64_t output_offset_us = 0;
@@ -133,13 +137,13 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                                              nullptr);
             if (result < 0) {
                 (void)std::remove(output_path.c_str());
-                return failure(ffmpeg_error("Could not open a selected video",
+                return failure(ffmpeg_error(TextKey::MergeOpenVideoFailed,
                                             result));
             }
             result = avformat_find_stream_info(input.context, nullptr);
             if (result < 0) {
                 (void)std::remove(output_path.c_str());
-                return failure(ffmpeg_error("Could not inspect a selected video",
+                return failure(ffmpeg_error(TextKey::MergeInspectVideoFailed,
                                             result));
             }
 
@@ -150,7 +154,7 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                 result = avformat_alloc_output_context2(
                     &output.context, nullptr, "mp4", output_path.c_str());
                 if (result < 0 || output.context == nullptr) {
-                    return failure("Could not create merged MP4");
+                    return failure(TextKey::MergeCreateOutputFailed);
                 }
                 for (unsigned int index = 0; index < input.context->nb_streams;
                      ++index) {
@@ -164,8 +168,7 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                         (source->codecpar->codec_type == AVMEDIA_TYPE_AUDIO &&
                          source->codecpar->codec_id != AV_CODEC_ID_AAC)) {
                         (void)std::remove(output_path.c_str());
-                        return failure(
-                            "Selected videos must use H.264 video and AAC audio");
+                        return failure(TextKey::MergeCodecUnsupported);
                     }
                     if (source->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
                         ++video_count;
@@ -178,7 +181,7 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                         avcodec_parameters_copy(destination->codecpar,
                                                 source->codecpar) < 0) {
                         (void)std::remove(output_path.c_str());
-                        return failure("Could not describe merged video streams");
+                        return failure(TextKey::MergeDescribeStreamsFailed);
                     }
                     destination->codecpar->codec_tag = 0;
                     destination->time_base = source->time_base;
@@ -186,14 +189,14 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                 }
                 if (video_count != 1 || audio_count > 1) {
                     (void)std::remove(output_path.c_str());
-                    return failure("Selected videos have unsupported streams");
+                    return failure(TextKey::MergeUnsupportedStreams);
                 }
                 if ((output.context->oformat->flags & AVFMT_NOFILE) == 0) {
                     result = avio_open(&output.context->pb, output_path.c_str(),
                                        AVIO_FLAG_WRITE);
                     if (result < 0) {
                         (void)std::remove(output_path.c_str());
-                        return failure(ffmpeg_error("Could not create merged MP4",
+                        return failure(ffmpeg_error(TextKey::MergeCreateOutputFailed,
                                                     result));
                     }
                     output.file_open = true;
@@ -204,7 +207,7 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                 av_dict_free(&options);
                 if (result < 0) {
                     (void)std::remove(output_path.c_str());
-                    return failure(ffmpeg_error("Could not start merged MP4",
+                    return failure(ffmpeg_error(TextKey::MergeStartOutputFailed,
                                                 result));
                 }
                 header_written = true;
@@ -232,7 +235,7 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                     }
                     if (matched < 0) {
                         (void)std::remove(output_path.c_str());
-                        return failure("Selected videos use incompatible formats");
+                        return failure(TextKey::MergeIncompatibleFormats);
                     }
                     stream_map[input_index] = matched;
                     if (source->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
@@ -244,7 +247,7 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                 if (video_count != 1 ||
                     audio_count != output.context->nb_streams - 1) {
                     (void)std::remove(output_path.c_str());
-                    return failure("Selected videos use incompatible streams");
+                    return failure(TextKey::MergeIncompatibleStreams);
                 }
             }
 
@@ -304,31 +307,31 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
                 av_packet_unref(packet.packet);
                 if (result < 0) {
                     (void)std::remove(output_path.c_str());
-                    return failure(ffmpeg_error("Could not write merged MP4",
+                    return failure(ffmpeg_error(TextKey::MergeWriteFailed,
                                                 result));
                 }
                 if (progress &&
                     !progress(std::min(processed_bytes, total_bytes),
                               total_bytes)) {
                     (void)std::remove(output_path.c_str());
-                    return failure("Transfer cancelled");
+                    return failure(TextKey::TransferCancelled);
                 }
             }
             if (result != AVERROR_EOF || file_end_us <= 0) {
                 (void)std::remove(output_path.c_str());
-                return failure("Could not read a complete selected video");
+                return failure(TextKey::MergeIncompleteVideo);
             }
             if (output_offset_us >
                 std::numeric_limits<std::int64_t>::max() - file_end_us) {
                 (void)std::remove(output_path.c_str());
-                return failure("Merged video duration is too large");
+                return failure(TextKey::MergeDurationTooLarge);
             }
             output_offset_us += file_end_us;
         }
 
         if (!header_written || av_write_trailer(output.context) < 0) {
             (void)std::remove(output_path.c_str());
-            return failure("Could not finish merged MP4");
+            return failure(TextKey::MergeFinishOutputFailed);
         }
         if (output.file_open) {
             avio_closep(&output.context->pb);
@@ -340,11 +343,11 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
             static_cast<std::uint64_t>(status.st_size) >
                 kMaximumMergedVideoBytes) {
             (void)std::remove(output_path.c_str());
-            return failure("Merged video exceeds the 48 MiB Telegram limit");
+            return failure(TextKey::MergeOutputExceedsLimit);
         }
         if (progress && !progress(total_bytes, total_bytes)) {
             (void)std::remove(output_path.c_str());
-            return failure("Transfer cancelled");
+            return failure(TextKey::TransferCancelled);
         }
 
         MediaItem merged{output_path, "NXGallery-merged.mp4", MediaKind::Video,
@@ -353,7 +356,7 @@ VideoMergeResult merge_videos(const std::vector<MediaItem> &media,
         return {true, std::move(merged), {}};
     } catch (...) {
         (void)std::remove(output_path.c_str());
-        return failure("Video merge failed");
+        return failure(TextKey::MergeFailed);
     }
 }
 

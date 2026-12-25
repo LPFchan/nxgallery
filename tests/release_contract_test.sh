@@ -9,6 +9,9 @@ example="$repo_root/telegram-bot.conf.example"
 grep -Fq 'export NROFLAGS += --icon=$(APP_ICON) --nacp=$(CURDIR)/$(TARGET).nacp' "$repo_root/Makefile"
 grep -Fq '__nx_heap_size = 256ULL * 1024ULL * 1024ULL' "$repo_root/source/main.cpp"
 grep -Fq 'options.AddDefaultSharedFont(PlSharedFontType_KO);' "$repo_root/source/main.cpp"
+grep -Fq 'options.AddDefaultSharedFont(PlSharedFontType_ChineseSimplified);' "$repo_root/source/main.cpp"
+grep -Fq 'options.AddDefaultSharedFont(PlSharedFontType_ChineseTraditional);' "$repo_root/source/main.cpp"
+grep -Fq 'setGetSystemLanguage(&language_code)' "$repo_root/source/main.cpp"
 grep -Fq 'scan_horizon_album' "$repo_root/source/main.cpp"
 grep -Fq 'NXGALLERY_PROBE_RESULT result=pass sd=pass playback=pass chats=pass photo=skip video=skip' \
     "$repo_root/scripts/run-hardware-probe.sh"
@@ -74,7 +77,7 @@ grep -Fq 'PLAYBACK_PREFIX must provide an FFmpeg libavcodec with the AAC decoder
     "$repo_root/Makefile"
 grep -Fq -- '--enable-decoder=aac' "$repo_root/scripts/build-switch-ffmpeg.sh"
 grep -Fq 'ff_aac_decoder' "$repo_root/scripts/build-switch-ffmpeg.sh"
-grep -Fq ' Update' "$repo_root/source/gallery_app.cpp"
+grep -Fq 'button_label("", TextKey::HintUpdate)' "$repo_root/source/gallery_app.cpp"
 grep -Fq 'https://api.github.com/repos/LPFchan/nxgallery/releases/latest' \
     "$repo_root/include/nxgallery/release_update.hpp"
 grep -Fq 'constexpr char kReleaseAssetName[] = "nxgallery.nro"' \

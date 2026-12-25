@@ -1,4 +1,5 @@
 #include <nxgallery/upload_queue.hpp>
+#include <nxgallery/i18n.hpp>
 
 #include <algorithm>
 #include <exception>
@@ -84,7 +85,7 @@ void UploadQueue::wake_worker() {
             for (Job &job : jobs_) {
                 if (job.state != UploadState::Waiting) continue;
                 job.state = UploadState::Failed;
-                job.message = "Could not start the upload";
+                job.message = std::string(tr(TextKey::UploadStartFailed));
             }
             return;
         }
@@ -120,12 +121,12 @@ void UploadQueue::run() {
                 return !stopping_ && job->state != UploadState::Cancelling;
             });
         } catch (...) {
-            result = {false, "Telegram upload failed"};
+            result = {false, std::string(tr(TextKey::UploadFailed))};
         }
         lock.lock();
 
         if (result.success) {
-            notice_ = "Sent to " + job->request.chat.title;
+            notice_ = tr_fmt(TextKey::UploadSentTo, job->request.chat.title);
             jobs_.erase(job);
         } else if (job->state == UploadState::Cancelling) {
             notice_ = std::move(result.message);

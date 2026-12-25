@@ -1,4 +1,5 @@
 #include <nxgallery/album_index.hpp>
+#include <nxgallery/i18n.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -49,7 +50,7 @@ bool scan_directory(const std::string &path, std::size_t maximum,
                     std::string &error) {
     DIR *directory = opendir(path.c_str());
     if (directory == nullptr) {
-        error = "Could not open album directory: " + std::string(std::strerror(errno));
+        error = tr_fmt(TextKey::AlbumOpenDirFailedDetail, std::strerror(errno));
         return false;
     }
     while (dirent *entry = readdir(directory)) {
@@ -92,7 +93,7 @@ bool scan_directory(const std::string &path, std::size_t maximum,
 AlbumScanResult scan_album(const std::string &root, std::size_t maximum_items) noexcept {
     AlbumScanResult result;
     if (root.empty() || maximum_items == 0) {
-        result.error = "Album path and item limit must be non-empty";
+        result.error = std::string(tr(TextKey::AlbumInvalidArgs));
         return result;
     }
     try {
@@ -100,7 +101,7 @@ AlbumScanResult scan_album(const std::string &root, std::size_t maximum_items) n
         std::sort(result.items.begin(), result.items.end(), newer);
     } catch (...) {
         result.items.clear();
-        result.error = "Album scan ran out of memory";
+        result.error = std::string(tr(TextKey::AlbumOutOfMemory));
     }
     return result;
 }

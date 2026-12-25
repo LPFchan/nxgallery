@@ -13,7 +13,7 @@ Provide a stock-Album-inspired Nintendo Switch homebrew gallery that lets the op
 ## Core capabilities
 
 - Read captures from `sdmc:/Nintendo/Album` without modifying them.
-- Render a controller-first, touch-capable Plutonium grid, viewer, chat picker, and upload list.
+- Render a controller-first, touch-capable Plutonium grid, viewer, chat picker, and upload list localized automatically to the console's Horizon system language across all 13 supported Switch languages (including localized date headers, user-facing notices, and the LAN setup page).
 - Discover Bot API chats from pending updates, merge configured chats, and persist credential-free chat metadata.
 - Play MP4 captures in-app with AAC audio, pause/resume, progress, and left-stick seeking while D-pad navigation continues to change captures.
 - Upload only after the operator selects both media and destination; multi-select uploads preserve order and use sequential Bot API requests containing no more than ten captures each.

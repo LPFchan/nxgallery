@@ -1,4 +1,5 @@
 #include <nxgallery/https_trust.hpp>
+#include <nxgallery/i18n.hpp>
 
 #include <algorithm>
 #include <array>
@@ -97,15 +98,15 @@ HttpsTrustStatus preflight_https_ca_file() noexcept {
 const char *https_trust_diagnostic(HttpsTrustStatus status) noexcept {
     switch (status) {
         case HttpsTrustStatus::Available: return "";
-        case HttpsTrustStatus::Missing: return "Telegram unavailable: CA bundle is missing";
-        case HttpsTrustStatus::NotRegularFile: return "Telegram unavailable: CA bundle path is not a file";
-        case HttpsTrustStatus::Empty: return "Telegram unavailable: CA bundle is empty";
-        case HttpsTrustStatus::TooLarge: return "Telegram unavailable: CA bundle is too large";
-        case HttpsTrustStatus::Unreadable: return "Telegram unavailable: CA bundle cannot be read";
-        case HttpsTrustStatus::Invalid: return "Telegram unavailable: CA bundle is invalid";
-        case HttpsTrustStatus::Stale: return "Telegram unavailable: CA bundle could not be updated";
+        case HttpsTrustStatus::Missing: return tr_cstr(TextKey::TrustCaMissing);
+        case HttpsTrustStatus::NotRegularFile: return tr_cstr(TextKey::TrustCaNotFile);
+        case HttpsTrustStatus::Empty: return tr_cstr(TextKey::TrustCaEmpty);
+        case HttpsTrustStatus::TooLarge: return tr_cstr(TextKey::TrustCaTooLarge);
+        case HttpsTrustStatus::Unreadable: return tr_cstr(TextKey::TrustCaUnreadable);
+        case HttpsTrustStatus::Invalid: return tr_cstr(TextKey::TrustCaInvalid);
+        case HttpsTrustStatus::Stale: return tr_cstr(TextKey::TrustCaStale);
     }
-    return "Telegram HTTPS preflight failed";
+    return tr_cstr(TextKey::TrustPreflightFailed);
 }
 
 }  // namespace nxgallery

@@ -1,4 +1,5 @@
 #include <nxgallery/gallery_app.hpp>
+#include <nxgallery/i18n.hpp>
 #include <nxgallery/telegram_batches.hpp>
 #include <nxgallery/video_merge.hpp>
 #include <nxgallery/horizon_album.hpp>
@@ -214,15 +215,13 @@ CaptureDate capture_date(std::int64_t value) {
         const std::time_t timestamp = static_cast<std::time_t>(value);
         valid = localtime_r(&timestamp, &date) != nullptr;
     }
-    if (!valid) return {0, "Unknown date"};
+    if (!valid) return {0, std::string(tr(TextKey::DateUnknown))};
 
-    char label[64]{};
-    if (std::strftime(label, sizeof(label), "%A, %B %d, %Y", &date) == 0) {
-        std::snprintf(label, sizeof(label), "%04d-%02d-%02d",
-                      date.tm_year + 1900, date.tm_mon + 1, date.tm_mday);
-    }
-    return {(date.tm_year + 1900) * 10000 + (date.tm_mon + 1) * 100 + date.tm_mday,
-            label};
+    const int year = date.tm_year + 1900;
+    const int month = date.tm_mon + 1;
+    const int day = date.tm_mday;
+    return {year * 10000 + month * 100 + day,
+            format_capture_date(year, month, day, date.tm_wday)};
 }
 
 GridVisualLayout grid_visual_layout(const std::vector<MediaItem> &media,
@@ -371,14 +370,14 @@ void render_outline(pu::ui::render::Renderer::Ref &drawer, pu::ui::Color color,
 }
 
 std::string clipped(std::string value, std::size_t maximum) {
-    if (value.size() <= maximum) return value;
-    std::size_t prefix = maximum > 3 ? maximum - 3 : 0;
-    while (prefix > 0 && prefix < value.size() &&
-           (static_cast<unsigned char>(value[prefix]) & 0xC0U) == 0x80U) {
-        --prefix;
-    }
-    value.resize(prefix);
-    return value + "...";
+    return clip_display_width(value, maximum);
+}
+
+std::string button_label(const char *glyph, TextKey key) {
+    std::string label(glyph);
+    label.push_back(' ');
+    label.append(tr(key));
+    return label;
 }
 
 std::string playback_time(std::uint64_t milliseconds) {
@@ -390,7 +389,7 @@ std::string playback_time(std::uint64_t milliseconds) {
 }
 
 std::string capture_count(std::size_t count) {
-    return std::to_string(count) + (count == 1 ? " capture" : " captures");
+    return format_capture_count(count);
 }
 
 // Lists that keep the selected row on screen scroll only once it passes the end.
@@ -611,12 +610,12 @@ private:
         pu::sdl2::Texture texture = nullptr;
         if (materialize_thumbnail_path(media[media_index], resolved_path, error)) {
             texture = pu::ui::render::LoadImageFromFile(resolved_path);
-            if (texture == nullptr) error = "Could not decode capture thumbnail";
+            if (texture == nullptr) error = std::string(tr(TextKey::ThumbnailDecodeFailed));
         }
         if (texture == nullptr) {
             thumbnail_states_[media_index] = ThumbnailState::Failed;
             if (status_.empty()) {
-                status_ = error.empty() ? "Some capture thumbnails could not be loaded" :
+                status_ = error.empty() ? std::string(tr(TextKey::ThumbnailSomeFailed)) :
                                           std::move(error);
             }
             return true;
@@ -780,6 +779,74 @@ private:
                               center_x - pu::ui::render::GetTextureWidth(texture) / 2, y,
                               pu::ui::render::TextureRenderOptions(
                                   render_alpha_, {}, {}, {}, {}, {}));
+    }
+
+    // Picks the largest registered font size (<= preferred_size) whose rendered
+    // width fits within max_width, falling back to min_size.
+    pu::sdl2::Texture text_texture_fit(const std::string &value,
+                                       std::int32_t preferred_size,
+                                       std::int32_t min_size,
+                                       std::int32_t max_width,
+                                       pu::ui::Color color,
+                                       std::int32_t &chosen_size) {
+        static constexpr std::array<std::int32_t, 13> kFontSizes{
+            48, 34, 32, 29, 25, 24, 23, 22, 20, 19, 18, 17, 16};
+        pu::sdl2::Texture last = nullptr;
+        chosen_size = preferred_size;
+        for (const std::int32_t size : kFontSizes) {
+            if (size > preferred_size || size < min_size) continue;
+            pu::sdl2::Texture candidate = text_texture(value, size, color);
+            if (candidate == nullptr) continue;
+            last = candidate;
+            chosen_size = size;
+            if (pu::ui::render::GetTextureWidth(candidate) <= max_width) {
+                return candidate;
+            }
+        }
+        return last;
+    }
+
+    void text_fit(pu::ui::render::Renderer::Ref &drawer, const std::string &value,
+                  std::int32_t preferred_size, std::int32_t min_size,
+                  std::int32_t max_width, pu::ui::Color color,
+                  std::int32_t x, std::int32_t y) {
+        std::int32_t chosen = preferred_size;
+        pu::sdl2::Texture texture =
+            text_texture_fit(value, preferred_size, min_size, max_width, color, chosen);
+        if (texture == nullptr) return;
+        const std::int32_t y_offset = (preferred_size - chosen) / 2;
+        drawer->RenderTexture(texture, x, y + y_offset,
+                              pu::ui::render::TextureRenderOptions(
+                                  render_alpha_, {}, {}, {}, {}, {}));
+    }
+
+    void text_center_fit(pu::ui::render::Renderer::Ref &drawer, const std::string &value,
+                         std::int32_t preferred_size, std::int32_t min_size,
+                         std::int32_t max_width, pu::ui::Color color,
+                         std::int32_t center_x, std::int32_t y) {
+        std::int32_t chosen = preferred_size;
+        pu::sdl2::Texture texture =
+            text_texture_fit(value, preferred_size, min_size, max_width, color, chosen);
+        if (texture == nullptr) return;
+        const std::int32_t y_offset = (preferred_size - chosen) / 2;
+        drawer->RenderTexture(texture,
+                              center_x - pu::ui::render::GetTextureWidth(texture) / 2,
+                              y + y_offset,
+                              pu::ui::render::TextureRenderOptions(
+                                  render_alpha_, {}, {}, {}, {}, {}));
+    }
+
+    void hint_left(pu::ui::render::Renderer::Ref &drawer, const std::string &label,
+                   HintTag tag, std::int32_t left_x, std::int32_t text_y,
+                   std::int32_t size, pu::ui::Color color, std::int32_t zone_y,
+                   std::int32_t zone_height) {
+        pu::sdl2::Texture texture = text_texture(label, size, color);
+        if (texture == nullptr) return;
+        const std::int32_t width = pu::ui::render::GetTextureWidth(texture);
+        drawer->RenderTexture(texture, left_x, text_y,
+                              pu::ui::render::TextureRenderOptions(
+                                  render_alpha_, {}, {}, {}, {}, {}));
+        hint_zones_.push_back({left_x - 24, zone_y, width + 48, zone_height, tag});
     }
 
     // Renders hint labels right-aligned, recording a full-bar-height touch zone
@@ -1073,9 +1140,19 @@ private:
         for (const GridHeaderPosition &header : layout.headers) {
             const std::int32_t y = grid_screen_y(header.virtual_y, scroll_y);
             if (y + kGroupedHeaderHeight <= kGridY || y >= kFooterRuleY) continue;
-            text(drawer, header.label, 18, kMuted, kGridX, y + 5);
-            drawer->RenderRectangleFill(kDialogRule, kGridX + 300, y + 17,
-                                        kWidth - kGridX - 340, 1);
+            pu::sdl2::Texture label_texture = text_texture(header.label, 18, kMuted);
+            std::int32_t rule_x = kGridX + 300;
+            if (label_texture != nullptr) {
+                drawer->RenderTexture(label_texture, kGridX, y + 5,
+                                      pu::ui::render::TextureRenderOptions(
+                                          render_alpha_, {}, {}, {}, {}, {}));
+                rule_x = kGridX + pu::ui::render::GetTextureWidth(label_texture) + 16;
+            }
+            const std::int32_t rule_right = kWidth - kGridX;
+            if (rule_x < rule_right) {
+                drawer->RenderRectangleFill(kDialogRule, rule_x, y + 17,
+                                            rule_right - rule_x, 1);
+            }
         }
         for (const GridItemPosition &item : layout.items) {
             const std::int32_t y = grid_screen_y(item.virtual_y, scroll_y);
@@ -1125,10 +1202,10 @@ private:
             append(upload_progress_label(*active));
         }
         if (const auto waiting = count(UploadState::Waiting)) {
-            append(std::to_string(waiting) + " waiting");
+            append(tr_fmt(TextKey::UploadWaitingCount, std::to_string(waiting)));
         }
         if (const auto failed = count(UploadState::Failed)) {
-            append(std::to_string(failed) + " failed");
+            append(tr_fmt(TextKey::UploadFailedCount, std::to_string(failed)));
         }
         return label;
     }
@@ -1155,9 +1232,12 @@ private:
     }
 
     static std::string upload_progress_label(const UploadStatus &upload) {
-        if (upload.state == UploadState::Cancelling) return "Cancelling";
-        return (upload.merging ? "Merging " : "Sending ") +
-            std::to_string(upload.percent()) + "%";
+        if (upload.state == UploadState::Cancelling) {
+            return std::string(tr(TextKey::UploadCancelling));
+        }
+        return tr_fmt(upload.merging ? TextKey::UploadMergingPercent
+                                     : TextKey::UploadSendingPercent,
+                      std::to_string(upload.percent()));
     }
 
     void render_bar(pu::ui::render::Renderer::Ref &drawer, std::int32_t x,
@@ -1176,9 +1256,11 @@ private:
         drawer->RenderRectangleFill(kBackground, 0, 0, kWidth, kHeight);
         const auto &media = controller_.media();
         const std::size_t selected_count = controller_.selected_media_count();
-        text(drawer, !controller_.multi_select_active() ? "Album" :
-                 selected_count == 0 ? "Select captures" :
-                 std::to_string(selected_count) + " selected",
+        text(drawer, !controller_.multi_select_active()
+                 ? std::string(tr(TextKey::GridTitle))
+                 : selected_count == 0
+                     ? std::string(tr(TextKey::GridSelectCaptures))
+                     : tr_fmt(TextKey::GridSelectedCount, std::to_string(selected_count)),
              29, kInk, 60, 27);
         drawer->RenderRectangleFill(kRule, kRuleInsetX, kHeaderRuleY,
                                     kWidth - 2 * kRuleInsetX, 1);
@@ -1198,14 +1280,14 @@ private:
                        kWidth - 60, 40);
         }
         if (media.empty() && album_loading_) {
-            text_center(drawer, "Loading captures...", 25, kInk,
+            text_center(drawer, std::string(tr(TextKey::GridLoadingTitle)), 25, kInk,
                         kWidth / 2, 320);
-            text_center(drawer, "The gallery will fill in as captures become ready.",
+            text_center(drawer, std::string(tr(TextKey::GridLoadingSubtitle)),
                         18, kMuted, kWidth / 2, 366);
         } else if (media.empty()) {
-            text_center(drawer, "There are no screenshots or videos.", 25, kInk,
+            text_center(drawer, std::string(tr(TextKey::GridEmptyTitle)), 25, kInk,
                         kWidth / 2, 320);
-            text_center(drawer, "Captures taken with the Capture Button will appear here.",
+            text_center(drawer, std::string(tr(TextKey::GridEmptySubtitle)),
                         18, kMuted, kWidth / 2, 366);
         }
         render_continuous_grid(drawer);
@@ -1215,16 +1297,19 @@ private:
                                     kWidth - 2 * kRuleInsetX, 1);
         std::vector<HintItem> grid_hints;
         if (update_available_) {
-            hints(drawer, {{" Update", HintTag::Update, 0}},
-                  210, 663, 22, kInk, kFooterRuleY + 1,
-                  kHeight - kFooterRuleY - 1);
+            hint_left(drawer, button_label("", TextKey::HintUpdate),
+                      HintTag::Update, 60, 663, 22, kInk, kFooterRuleY + 1,
+                      kHeight - kFooterRuleY - 1);
         }
-        grid_hints.push_back({controller_.multi_select_active() ? " Select" : " View",
-                              HintTag::View, 36});
-        grid_hints.push_back({" Share", HintTag::Share, 36});
-        grid_hints.push_back({group_by_date_ ? " Ungroup" : " Group",
-                              HintTag::GroupDate, 36});
-        grid_hints.push_back({controller_.multi_select_active() ? " Done" : " Select",
+        grid_hints.push_back({button_label("", controller_.multi_select_active()
+                                  ? TextKey::HintSelect : TextKey::HintView),
+                              HintTag::View, 32});
+        grid_hints.push_back({button_label("", TextKey::HintShare), HintTag::Share, 32});
+        grid_hints.push_back({button_label("", group_by_date_
+                                  ? TextKey::HintUngroup : TextKey::HintGroup),
+                              HintTag::GroupDate, 32});
+        grid_hints.push_back({button_label("", controller_.multi_select_active()
+                                  ? TextKey::HintDone : TextKey::HintSelect),
                               HintTag::MultiSelect, 0});
         hints(drawer, grid_hints,
               kWidth - 60, 663, 22, kInk, kFooterRuleY + 1, kHeight - kFooterRuleY - 1);
@@ -1245,7 +1330,7 @@ private:
                    std::int32_t x, std::int32_t y, std::int32_t panel) {
         drawer->RenderRoundedRectangleFill(kWhite, x, y, panel, panel, 8);
         if (content.empty()) {
-            text_center(drawer, "QR unavailable", 18, kFailure,
+            text_center(drawer, std::string(tr(TextKey::SetupQrUnavailable)), 18, kFailure,
                         x + panel / 2, y + panel / 2 - 10);
             return;
         }
@@ -1269,7 +1354,7 @@ private:
             }
         }
         if (qr_size_ <= 0) {
-            text_center(drawer, "QR unavailable", 18, kFailure,
+            text_center(drawer, std::string(tr(TextKey::SetupQrUnavailable)), 18, kFailure,
                         x + panel / 2, y + panel / 2 - 10);
             return;
         }
@@ -1288,40 +1373,42 @@ private:
     void render_token_setup(pu::ui::render::Renderer::Ref &drawer) {
         if (setup_fullscreen_) {
             drawer->RenderRectangleFill(kBackground, 0, 0, kWidth, kHeight);
-            text_center(drawer, "Connect Telegram", 34, kInk, kWidth / 2, 54);
-            text_center(drawer, "Create a bot with @BotFather, then connect NX Gallery.",
-                        19, kMuted, kWidth / 2, 104);
+            text_center(drawer, std::string(tr(TextKey::SetupFullscreenTitle)), 34, kInk, kWidth / 2, 54);
+            text_center_fit(drawer, std::string(tr(TextKey::SetupFullscreenSubtitle)),
+                            19, 16, kWidth - 80, kMuted, kWidth / 2, 104);
             render_qr(drawer, setup_url_, 170, 150, 390);
-            text(drawer, "1. Keep the Switch and phone on the same Wi-Fi.",
-                 20, kInk, 630, 192);
-            text(drawer, "2. Scan the QR code with your phone.",
-                 20, kInk, 630, 246);
-            text(drawer, "3. Paste the bot token and send it.",
-                 20, kInk, 630, 300);
-            text(drawer, "Browser address", 17, kMuted, 630, 374);
+            constexpr std::int32_t full_max_w = kWidth - 630 - 40;
+            text_fit(drawer, std::string(tr(TextKey::SetupFullscreenStep1)),
+                     20, 16, full_max_w, kInk, 630, 192);
+            text_fit(drawer, std::string(tr(TextKey::SetupFullscreenStep2)),
+                     20, 16, full_max_w, kInk, 630, 246);
+            text_fit(drawer, std::string(tr(TextKey::SetupFullscreenStep3)),
+                     20, 16, full_max_w, kInk, 630, 300);
+            text(drawer, std::string(tr(TextKey::SetupBrowserAddress)), 17, kMuted, 630, 374);
             text(drawer, clipped(setup_url_, 48), 18, kInk, 630, 406);
             if (!setup_notice_.empty()) {
                 text(drawer, clipped(setup_notice_, 54), 18, kMuted, 630, 466);
             }
-            text_center(drawer, " Continue without Telegram", 22, kDialogAction,
+            text_center(drawer, button_label("", TextKey::SetupContinueWithout), 22, kDialogAction,
                         kWidth / 2, 660);
             return;
         }
         dialog_face(drawer, 150, kPickerX, kPickerY, kPickerWidth, kPickerHeight,
                     kPickerButtonY);
-        text_center(drawer, "Set up Telegram sharing", 25, kInk, kWidth / 2, 124);
+        text_center(drawer, std::string(tr(TextKey::SetupDialogTitle)), 25, kInk, kWidth / 2, 124);
         render_qr(drawer, setup_url_, kSetupQrX, kSetupQrY, kSetupQrPanel);
-        text(drawer, "1. Create a bot with @BotFather.", 20, kInk, kSetupTextX, 192);
-        text(drawer, "2. Scan the code with your phone.", 20, kInk, kSetupTextX, 240);
-        text(drawer, "Phone and Switch: same Wi-Fi.", 17, kMuted, kSetupTextX + 24, 272);
-        text(drawer, "3. Paste the bot token and send.", 20, kInk, kSetupTextX, 320);
-        text(drawer, "Or open this address in a browser:", 17, kMuted, kSetupTextX, 384);
+        constexpr std::int32_t dialog_max_w = kPickerX + kPickerWidth - kSetupTextX - 24;
+        text_fit(drawer, std::string(tr(TextKey::SetupDialogStep1)), 20, 16, dialog_max_w, kInk, kSetupTextX, 192);
+        text_fit(drawer, std::string(tr(TextKey::SetupDialogStep2)), 20, 16, dialog_max_w, kInk, kSetupTextX, 240);
+        text_fit(drawer, std::string(tr(TextKey::SetupDialogWifiHint)), 17, 16, dialog_max_w - 24, kMuted, kSetupTextX + 24, 272);
+        text_fit(drawer, std::string(tr(TextKey::SetupDialogStep3)), 20, 16, dialog_max_w, kInk, kSetupTextX, 320);
+        text_fit(drawer, std::string(tr(TextKey::SetupDialogOpenBrowser)), 17, 16, dialog_max_w, kMuted, kSetupTextX, 384);
         text(drawer, clipped(setup_url_, 42), 18, kInk, kSetupTextX, 412);
         if (!setup_notice_.empty()) {
             text_center(drawer, clipped(setup_notice_, 64), 18, kMuted,
                         kWidth / 2, 514);
         }
-        text_center(drawer, " Cancel", 24, kDialogAction, kWidth / 2,
+        text_center(drawer, button_label("", TextKey::HintCancel), 24, kDialogAction, kWidth / 2,
                     kPickerButtonY + 20);
     }
 
@@ -1379,12 +1466,14 @@ private:
                                   false, kHeight - kViewerBarHeight, kViewerBarHeight);
         }
         std::vector<HintItem> viewer_hints;
-        if (video_selected) viewer_hints.push_back({" Play/Pause", HintTag::PlayPause, 36});
+        if (video_selected) {
+            viewer_hints.push_back({button_label("", TextKey::HintPlayPause), HintTag::PlayPause, 32});
+        }
         viewer_hints.push_back({"", HintTag::Prev, 8});
         viewer_hints.push_back({"", HintTag::Next, 10});
-        viewer_hints.push_back({"Browse", HintTag::Next, 36});
-        viewer_hints.push_back({" Share", HintTag::Share, 36});
-        viewer_hints.push_back({" Back", HintTag::Back, 0});
+        viewer_hints.push_back({std::string(tr(TextKey::HintBrowse)), HintTag::Next, 32});
+        viewer_hints.push_back({button_label("", TextKey::HintShare), HintTag::Share, 32});
+        viewer_hints.push_back({button_label("", TextKey::HintBack), HintTag::Back, 0});
         hints(drawer, viewer_hints, kWidth - 40, 676, 20, kWhite,
               kHeight - kViewerBarHeight, kViewerBarHeight);
 
@@ -1415,7 +1504,8 @@ private:
                                                    fill_width, 8, 4);
             }
             const std::string timeline_label = scrub_preview ?
-                "Scrub " + playback_time_precise(timeline_position) + " (" +
+                std::string(tr(TextKey::ViewerScrub)) + " " +
+                    playback_time_precise(timeline_position) + " (" +
                     playback_delta(scrub_offset_ms_) + ") / " +
                     playback_time_precise(duration) :
                 playback_time(position) + " / " + playback_time(duration);
@@ -1469,11 +1559,11 @@ private:
         // Reaches the screen edge even while the spring overshoots.
         drawer->RenderRectangleFill(kDialogFace, x, 0,
                                     std::max(kWidth - x, kPanelWidth), kHeight);
-        text(drawer, "Uploads", 29, kInk, x + kPanelRowInset + 16, 27);
+        text(drawer, std::string(tr(TextKey::UploadsTitle)), 29, kInk, x + kPanelRowInset + 16, 27);
         drawer->RenderRectangleFill(kRule, x + kPanelRowInset, kHeaderRuleY,
                                     kPanelRowWidth, 1);
         if (uploads_.empty()) {
-            text_center(drawer, "Nothing is uploading.", 22, kMuted,
+            text_center(drawer, std::string(tr(TextKey::UploadsEmpty)), 22, kMuted,
                         x + kPanelWidth / 2, 340);
         }
         const auto selected_upload = std::find_if(
@@ -1502,7 +1592,7 @@ private:
                 text(drawer, clipped(upload.message, 46), 17, kFailure,
                      row_x + 16, status_y);
             } else if (upload.state == UploadState::Waiting) {
-                text(drawer, "Waiting", 17, kMuted, row_x + 16, status_y);
+                text(drawer, std::string(tr(TextKey::UploadWaiting)), 17, kMuted, row_x + 16, status_y);
             } else {
                 text(drawer, upload_progress_label(upload), 17, kMuted,
                      row_x + 16, status_y);
@@ -1515,11 +1605,14 @@ private:
         const bool failed = any && selected_upload->state == UploadState::Failed;
         const bool removable = any && selected_upload->state != UploadState::Cancelling;
         const std::int32_t third = kPanelWidth / 3;
-        text_center(drawer, " Retry", 22, failed ? kInk : kMuted,
-                    x + third / 2, 663);
-        text_center(drawer, failed ? " Remove" : " Cancel", 22,
-                    removable ? kInk : kMuted, x + third + third / 2, 663);
-        text_center(drawer, " Close", 22, kInk, x + 2 * third + third / 2, 663);
+        text_center_fit(drawer, button_label("", TextKey::HintRetry), 22, 16,
+                        third - 12, failed ? kInk : kMuted,
+                        x + third / 2, 663);
+        text_center_fit(drawer, button_label("", failed ? TextKey::HintRemove : TextKey::HintCancel),
+                        22, 16, third - 12,
+                        removable ? kInk : kMuted, x + third + third / 2, 663);
+        text_center_fit(drawer, button_label("", TextKey::HintClose), 22, 16,
+                        third - 12, kInk, x + 2 * third + third / 2, 663);
     }
 
     void render_chat_picker(pu::ui::render::Renderer::Ref &drawer,
@@ -1530,17 +1623,17 @@ private:
         render_alpha_ = static_cast<std::uint8_t>(255.0 * opacity);
         dialog_face(drawer, 140, kPickerX, kPickerY + rise, kPickerWidth,
                     kPickerHeight, kPickerButtonY + rise, opacity);
-        text_center(drawer, "Share to Telegram", 25, kInk, kWidth / 2, 128 + rise);
-        text_right(drawer, " Bot Setup", 18, kMuted,
+        text_center(drawer, std::string(tr(TextKey::PickerTitle)), 25, kInk, kWidth / 2, 128 + rise);
+        text_right(drawer, button_label("", TextKey::PickerBotSetup), 18, kMuted,
                    kPickerX + kPickerWidth - 24, 130 + rise);
         if (!status_.empty()) {
             text_center(drawer, clipped(status_, 70), 18, kMuted, kWidth / 2, 166 + rise);
         }
         const auto &chats = controller_.chats();
         if (chats.empty()) {
-            text_center(drawer, "No destinations found.", 23, kInk, kWidth / 2, 300 + rise);
-            text_center(drawer, "Message the bot or add a chat=ID|Title entry.",
-                        18, kMuted, kWidth / 2, 344 + rise);
+            text_center(drawer, std::string(tr(TextKey::PickerNoDestinations)), 23, kInk, kWidth / 2, 300 + rise);
+            text_center_fit(drawer, std::string(tr(TextKey::PickerNoDestinationsHint)),
+                            18, 16, kPickerWidth - 64, kMuted, kWidth / 2, 344 + rise);
         }
         const std::size_t selected = controller_.selected_chat_index();
         const std::size_t start = first_visible_row(selected, kPickerVisibleRows);
@@ -1570,18 +1663,21 @@ private:
                                     kPickerX + 3 * quarter,
                                     kPickerButtonY + rise, 1, kPickerButtonHeight);
         const std::int32_t label_y = kPickerButtonY + 20 + rise;
-        text_center(drawer, " Cancel", 24, kDialogAction,
-                    kPickerX + quarter / 2, label_y);
+        text_center_fit(drawer, button_label("", TextKey::HintCancel), 24, 16,
+                        quarter - 16, kDialogAction,
+                        kPickerX + quarter / 2, label_y);
         const bool merge_available = controller_.video_merge_available();
-        const std::string merge_label = controller_.video_merge_enabled()
-            ? " Merge On" : " Merge";
-        text_center(drawer, merge_label, 24,
-                    merge_available ? kDialogAction : kMuted,
-                    kPickerX + quarter + quarter / 2, label_y);
-        text_center(drawer, " Refresh", 24, kDialogAction,
-                    kPickerX + 2 * quarter + quarter / 2, label_y);
-        text_center(drawer, " Send", 24, kDialogAction,
-                    kPickerX + 3 * quarter + quarter / 2, label_y);
+        const std::string merge_label = button_label("", controller_.video_merge_enabled()
+            ? TextKey::PickerMergeOn : TextKey::PickerMerge);
+        text_center_fit(drawer, merge_label, 24, 16, quarter - 16,
+                        merge_available ? kDialogAction : kMuted,
+                        kPickerX + quarter + quarter / 2, label_y);
+        text_center_fit(drawer, button_label("", TextKey::PickerRefresh), 24, 16,
+                        quarter - 16, kDialogAction,
+                        kPickerX + 2 * quarter + quarter / 2, label_y);
+        text_center_fit(drawer, button_label("", TextKey::PickerSend), 24, 16,
+                        quarter - 16, kDialogAction,
+                        kPickerX + 3 * quarter + quarter / 2, label_y);
         render_alpha_ = previous_render_alpha;
     }
 
@@ -1616,18 +1712,20 @@ private:
     void render_update_notice(pu::ui::render::Renderer::Ref &drawer) {
         const std::int32_t rise = dialog_rise();
         if (update_installing_) {
-            render_progress_panel(drawer, "Updating NX Gallery", "Preparing download...",
-                                  "Please wait", update_current_.load(),
+            render_progress_panel(drawer, std::string(tr(TextKey::UpdateProgressTitle)),
+                                  std::string(tr(TextKey::UpdatePreparingDownload)),
+                                  std::string(tr(TextKey::UpdatePleaseWait)),
+                                  update_current_.load(),
                                   update_total_.load(), rise);
             return;
         }
         dialog_face(drawer, 170, kDialogX, kDialogY + rise, kDialogWidth,
                     kDialogHeight, kDialogButtonY + rise);
-        text_center(drawer, "NX Gallery update", 29, kInk,
+        text_center(drawer, std::string(tr(TextKey::UpdateNoticeTitle)), 29, kInk,
                     kWidth / 2, 252 + rise);
         text_center(drawer, clipped(update_notice_, 62), 20, kInk,
                     kWidth / 2, 322 + rise);
-        text_center(drawer, "OK", 24, kDialogAction,
+        text_center(drawer, std::string(tr(TextKey::ButtonOk)), 24, kDialogAction,
                     kWidth / 2, kDialogButtonY + 20 + rise);
     }
 
@@ -1708,7 +1806,7 @@ GalleryApplication::GalleryApplication(pu::ui::render::Renderer::Ref renderer,
       installed_nro_path_(std::move(installed_nro_path)) {
     controller_.set_media(std::move(album.items));
     if (!album.error.empty()) status_ = album.error;
-    else if (album.truncated) status_ = "Album limited to the newest 5000 captures";
+    else if (album.truncated) status_ = std::string(tr(TextKey::AlbumTruncated));
 }
 
 GalleryApplication::~GalleryApplication() {
@@ -1751,7 +1849,7 @@ void GalleryApplication::OnLoad() {
     AddRenderCallback([this] {
         if (video_player_) {
             video_player_->update_texture();
-            if (video_player_->active() || video_player_->status() == "Playback finished") {
+            if (video_player_->active() || video_player_->status() == tr(TextKey::VideoPlaybackFinished)) {
                 status_ = video_player_->status();
             }
         }
@@ -1808,7 +1906,7 @@ void GalleryApplication::start_release_install() {
     update_installing_ = true;
     update_current_ = 0;
     update_total_ = available_update_->asset_size;
-    update_notice_ = "Downloading and verifying " + available_update_->version + "...";
+    update_notice_ = tr_fmt(TextKey::UpdateDownloadingVerifying, available_update_->version);
     update_notice_active_ = true;
     const UpdateResult release = *available_update_;
     update_worker_ = std::thread([this, release] {
@@ -1856,7 +1954,7 @@ void GalleryApplication::poll_release_update() {
 void GalleryApplication::start_album_scan() {
     if (album_worker_.joinable() || !controller_.media().empty()) return;
     album_loading_ = true;
-    if (controller_.media().empty() && status_.empty()) status_ = "Loading captures...";
+    if (controller_.media().empty() && status_.empty()) status_ = std::string(tr(TextKey::GridLoadingTitle));
     try {
         album_worker_ = std::thread([this] {
 #ifdef NXGALLERY_AUTOMATION_BUILD
@@ -1873,7 +1971,7 @@ void GalleryApplication::start_album_scan() {
         });
     } catch (const std::exception &error) {
         album_loading_ = false;
-        status_ = "Could not start Album scan";
+        status_ = std::string(tr(TextKey::AlbumScanStartFailed));
         std::printf("NXGALLERY_DIAGNOSTIC event=album_scan state=start_failed message=%s\n",
                     error.what());
     }
@@ -1890,8 +1988,8 @@ void GalleryApplication::poll_album_scan() {
     album_loading_ = false;
     controller_.set_media(std::move(album->items));
     if (!album->error.empty()) status_ = std::move(album->error);
-    else if (album->truncated) status_ = "Album limited to the newest 5000 captures";
-    else if (status_ == "Loading captures...") status_.clear();
+    else if (album->truncated) status_ = std::string(tr(TextKey::AlbumTruncated));
+    else if (status_ == tr(TextKey::GridLoadingTitle)) status_.clear();
     start_duration_scan();
 }
 
@@ -1995,7 +2093,7 @@ void GalleryApplication::advance_automation() {
 void GalleryApplication::open_chat_picker() {
     cancel_video_scrub();
     if (video_player_) video_player_->stop();
-    if (!bot_) status_ = "Telegram is not configured";
+    if (!bot_) status_ = std::string(tr(TextKey::TelegramNotConfigured));
     controller_.handle(Action::Share);
 }
 
@@ -2065,7 +2163,7 @@ void GalleryApplication::start_chat_refresh() {
             chat_refresh_result_ = std::move(result);
         });
     } catch (const std::exception &error) {
-        status_ = "Could not start Telegram refresh";
+        status_ = std::string(tr(TextKey::ChatRefreshStartFailed));
         std::printf("NXGALLERY_DIAGNOSTIC event=chat_refresh state=start_failed message=%s\n",
                     error.what());
     }
@@ -2314,7 +2412,7 @@ void GalleryApplication::on_touch(pu::ui::TouchPoint touch) {
         if (touch.HitsRegion(kPickerX, kPickerButtonY, kPickerWidth,
                              kPickerButtonHeight)) {
             close_token_setup();
-            status_ = "Telegram setup cancelled";
+            status_ = std::string(tr(TextKey::SetupCancelled));
         }
         return;
     }
@@ -2418,11 +2516,11 @@ void GalleryApplication::open_token_setup(bool fullscreen) {
     setup_fullscreen_ = fullscreen;
     if (fullscreen) {
         setup_active_ = true;
-        setup_notice_ = "Preparing phone connection...";
+        setup_notice_ = std::string(tr(TextKey::SetupPreparingConnection));
     }
     const std::uint32_t host = static_cast<std::uint32_t>(gethostid());
     if (host == 0 || host == INADDR_NONE || host == htonl(INADDR_LOOPBACK)) {
-        status_ = "Connect the Switch to a Wi-Fi network first";
+        status_ = std::string(tr(TextKey::SetupConnectWifiFirst));
         if (fullscreen) setup_notice_ = status_;
         return;
     }
@@ -2430,7 +2528,7 @@ void GalleryApplication::open_token_setup(bool fullscreen) {
     address.s_addr = host;
     char ip_text[INET_ADDRSTRLEN] = {};
     if (inet_ntop(AF_INET, &address, ip_text, sizeof(ip_text)) == nullptr) {
-        status_ = "Could not read the console's network address";
+        status_ = std::string(tr(TextKey::SetupReadAddressFailed));
         if (fullscreen) setup_notice_ = status_;
         return;
     }
@@ -2447,7 +2545,7 @@ void GalleryApplication::open_token_setup(bool fullscreen) {
     }
     setup_server_ = std::move(server);
     setup_url_ = setup_server_->url();
-    setup_notice_ = "Waiting for your phone...";
+    setup_notice_ = std::string(tr(TextKey::SetupWaitingForPhone));
     setup_active_ = true;
     std::printf("NXGALLERY_DIAGNOSTIC event=token_setup state=open port=%u\n",
                 static_cast<unsigned int>(kSetupPort));
@@ -2470,7 +2568,7 @@ void GalleryApplication::poll_token_setup() {
         if (state == TokenSetupServer::State::Received &&
             pending_setup_token_.empty()) {
             pending_setup_token_ = setup_server_->take_token();
-            setup_notice_ = "Token received. Connecting to Telegram...";
+            setup_notice_ = std::string(tr(TextKey::SetupTokenReceived));
         } else if (state == TokenSetupServer::State::Failed) {
             status_ = setup_server_->failure_reason();
             close_token_setup();
@@ -2504,8 +2602,8 @@ void GalleryApplication::apply_setup_token() {
     std::vector<TelegramChat> cached;
     bot_->cached_chats(cached);
     controller_.set_chats(std::move(cached));
-    status_ = persisted ? "Telegram connected. Looking for chats..."
-                        : "Token active, but saving to the SD card failed";
+    status_ = std::string(tr(persisted ? TextKey::SetupConnectedLooking
+                                       : TextKey::SetupTokenSaveFailed));
     std::fill(pending_setup_token_.begin(), pending_setup_token_.end(), '\0');
     pending_setup_token_.clear();
     close_token_setup();
@@ -2513,10 +2611,10 @@ void GalleryApplication::apply_setup_token() {
 }
 
 void GalleryApplication::refresh_chats_from_ui() {
-    if (!bot_) status_ = "Telegram is not configured";
-    else if (chat_refresh_worker_.joinable()) status_ = "Chat refresh already running";
+    if (!bot_) status_ = std::string(tr(TextKey::TelegramNotConfigured));
+    else if (chat_refresh_worker_.joinable()) status_ = std::string(tr(TextKey::ChatRefreshAlreadyRunning));
     else {
-        status_ = "Refreshing chats in background...";
+        status_ = std::string(tr(TextKey::ChatRefreshingBackground));
         start_chat_refresh();
     }
 }
@@ -2670,7 +2768,7 @@ void GalleryApplication::on_input(std::uint64_t down, std::uint64_t held,
     if (setup_active_) {
         if ((down & HidNpadButton_B) != 0) {
             close_token_setup();
-            status_ = "Telegram setup cancelled";
+            status_ = std::string(tr(TextKey::SetupCancelled));
         }
         return;
     }
