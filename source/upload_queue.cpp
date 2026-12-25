@@ -136,6 +136,7 @@ void UploadQueue::run() {
                 std::min(result.delivered, media.size())));
             job->state = UploadState::Failed;
             job->message = std::move(result.message);
+            notice_ = std::string{};
         }
     }
 }

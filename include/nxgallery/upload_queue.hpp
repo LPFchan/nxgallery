@@ -54,7 +54,8 @@ public:
     // Cancels the request if it is already sending.
     void remove(std::uint64_t id);
     std::vector<UploadStatus> snapshot() const;
-    // Outcome of the latest delivered or cancelled request, reported once.
+    // Outcome of the latest delivered or cancelled request, reported once. A failure
+    // reports an empty notice so an earlier outcome does not cover it.
     std::optional<std::string> take_notice();
 
 private:

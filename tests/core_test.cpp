@@ -593,7 +593,7 @@ void upload_queue_flow() {
     becomes({UploadState::Failed, UploadState::Sending, UploadState::Waiting});
     assert(queue.snapshot()[0].message == "Offline");
     assert(queue.snapshot()[0].captures == 15);
-    assert(!queue.take_notice());
+    assert(queue.take_notice() == std::string());
 
     // Removing a waiting request drops it; removing the active one cancels it.
     queue.remove(queued[2].id);
